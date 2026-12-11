@@ -62,6 +62,10 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -69,8 +73,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.ShakeDetector
@@ -94,14 +96,23 @@ import java.util.Locale
 @Composable
 fun GalleryScreen(
     photos: List<CapturedPhoto>,
+    toastMessage: String?,
     onBackToCamera: () -> Unit,
     onAgitateShake: () -> Unit,
     onSaveToDevice: (CapturedPhoto) -> Unit,
     onSharePhoto: (CapturedPhoto) -> Unit,
     onDeletePhoto: (CapturedPhoto) -> Unit,
-    onOpenLightbox: (CapturedPhoto) -> Unit
+    onOpenLightbox: (CapturedPhoto) -> Unit,
+    onClearToast: () -> Unit
 ) {
     BackHandler { onBackToCamera() }
+
+    LaunchedEffect(toastMessage) {
+        if (toastMessage != null) {
+            delay(2300L)
+            onClearToast()
+        }
+    }
 
     val context = LocalContext.current
     val hasDeveloping = photos.any { it.isDeveloping }
@@ -314,23 +325,44 @@ fun GalleryScreen(
                 }
             }
         }
-    }
+        if (syncedSelected != null) {
+            PhotoDetailOverlay(
+                photo = syncedSelected,
+                onDismiss = { selectedPhoto = null },
+                onSave = { onSaveToDevice(syncedSelected) },
+                onShare = { onSharePhoto(syncedSelected) },
+                onDelete = {
+                    onDeletePhoto(syncedSelected)
+                    selectedPhoto = null
+                },
+                onOpenLightbox = {
+                    selectedPhoto = null
+                    onOpenLightbox(syncedSelected)
+                }
+            )
+        }
 
-    if (syncedSelected != null) {
-        PhotoDetailModal(
-            photo = syncedSelected,
-            onDismiss = { selectedPhoto = null },
-            onSave = { onSaveToDevice(syncedSelected) },
-            onShare = { onSharePhoto(syncedSelected) },
-            onDelete = {
-                onDeletePhoto(syncedSelected)
-                selectedPhoto = null
-            },
-            onOpenLightbox = {
-                selectedPhoto = null
-                onOpenLightbox(syncedSelected)
+        AnimatedVisibility(
+            visible = toastMessage != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 112.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xEE1F1F1D)
+            ) {
+                Text(
+                    text = toastMessage.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                )
             }
-        )
+        }
     }
 }
 
@@ -424,7 +456,7 @@ private fun GalleryPhotoTile(
 }
 
 @Composable
-private fun PhotoDetailModal(
+private fun PhotoDetailOverlay(
     photo: CapturedPhoto,
     onDismiss: () -> Unit,
     onSave: () -> Unit,
@@ -432,6 +464,8 @@ private fun PhotoDetailModal(
     onDelete: () -> Unit,
     onOpenLightbox: () -> Unit
 ) {
+    BackHandler { onDismiss() }
+
     // Super 8 reel playback ticker if video
     var frameIdx by remember(photo.id) { mutableIntStateOf(0) }
     LaunchedEffect(photo.isVideo, photo.videoFramePaths, photo.isDeveloping) {
@@ -449,76 +483,83 @@ private fun PhotoDetailModal(
         photo.filePath
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.97f))
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.96f))
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .navigationBarsPadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+        // Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = photo.cameraName,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White
-                    )
-                    Text(
-                        text = if (photo.isDeveloping) {
-                            "Developing ${(photo.developProgress * 100).toInt()}%"
-                        } else {
-                            "${photo.ratioLabel} • Developed"
-                        },
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.sp,
-                        color = DarkroomTextMuted
-                    )
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
-                }
+            Column {
+                Text(
+                    text = photo.cameraName,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White
+                )
+                Text(
+                    text = if (photo.isDeveloping) {
+                        "Developing ${(photo.developProgress * 100).toInt()}%"
+                    } else if (photo.savedToDeviceGallery) {
+                        "${photo.ratioLabel} • Saved to Gallery"
+                    } else {
+                        "${photo.ratioLabel} • Developed"
+                    },
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.sp,
+                    color = if (photo.savedToDeviceGallery) AccentAmber else DarkroomTextMuted
+                )
             }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+            }
+        }
 
-            // Preview image or Super 8 frame reel
-            Box(
+        // Preview image or Super 8 frame reel
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = remember(activeFramePath) { BitmapFactory.decodeFile(activeFramePath) }
+            if (bmp != null) {
+                val blurDp = if (photo.isDeveloping) ((1f - photo.developProgress) * 20f).dp else 0.dp
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = photo.cameraName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(if (photo.isDeveloping) 0.15f + photo.developProgress * 0.85f else 1f)
+                        .then(if (blurDp > 0.5.dp) Modifier.blur(blurDp) else Modifier)
+                )
+            }
+        }
+
+        // Elevated Action Pill Bar raised well above Android navigation bar
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = DarkroomSurfaceElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+        ) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                val bmp = remember(activeFramePath) { BitmapFactory.decodeFile(activeFramePath) }
-                if (bmp != null) {
-                    val blurDp = if (photo.isDeveloping) ((1f - photo.developProgress) * 20f).dp else 0.dp
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = photo.cameraName,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .alpha(if (photo.isDeveloping) 0.15f + photo.developProgress * 0.85f else 1f)
-                            .then(if (blurDp > 0.5.dp) Modifier.blur(blurDp) else Modifier)
-                    )
-                }
-            }
-
-            // Action bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -534,38 +575,73 @@ private fun PhotoDetailModal(
                     }
                 }
 
-                IconButton(
-                    onClick = onSave,
-                    enabled = !photo.isDeveloping,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("detail_save_btn")
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !photo.isDeveloping, onClick = onSave)
+                        .minimumInteractiveComponentSize()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("detail_save_btn")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Download,
+                        imageVector = if (photo.savedToDeviceGallery) Icons.Filled.CheckCircle else Icons.Filled.Download,
                         contentDescription = stringResource(R.string.cd_save_photo),
-                        tint = if (photo.isDeveloping) DarkroomTextMuted else Color.White
+                        tint = when {
+                            photo.isDeveloping -> DarkroomTextMuted
+                            photo.savedToDeviceGallery -> AccentAmber
+                            else -> Color.White
+                        }
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (photo.savedToDeviceGallery) "Saved" else "Save",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (photo.savedToDeviceGallery) AccentAmber else DarkroomTextPrimary
                     )
                 }
 
-                IconButton(
-                    onClick = onShare,
-                    enabled = !photo.isDeveloping,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("detail_share_btn")
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !photo.isDeveloping, onClick = onShare)
+                        .minimumInteractiveComponentSize()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("detail_share_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Share,
                         contentDescription = stringResource(R.string.cd_share_photo),
                         tint = if (photo.isDeveloping) DarkroomTextMuted else Color.White
                     )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Share",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DarkroomTextPrimary
+                    )
                 }
 
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("detail_delete_btn")
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onDelete)
+                        .minimumInteractiveComponentSize()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("detail_delete_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Delete,
                         contentDescription = stringResource(R.string.cd_delete_photo),
                         tint = ShutterRed
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Delete",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ShutterRed
                     )
                 }
             }

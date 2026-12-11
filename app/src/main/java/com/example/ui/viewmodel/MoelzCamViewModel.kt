@@ -474,16 +474,28 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
 
     fun savePhotoToDevice(photo: CapturedPhoto) {
         viewModelScope.launch {
+            val safeName = photo.cameraName.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val uniqueSuffix = System.currentTimeMillis()
             val ok = MediaStoreExporter.saveToDeviceGallery(
                 getApplication(),
                 photo.filePath,
-                "moelzCam_${photo.cameraName.replace(" ", "_")}_${photo.createdAtMillis}.jpg"
+                "moelzCam_${safeName}_${uniqueSuffix}.jpg"
             )
             if (ok) {
                 photoDao.markSavedToDevice(photo.id)
                 _toastMessage.value = "Saved to Pictures/moelzCam"
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "Saved to Pictures/moelzCam",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
             } else {
                 _toastMessage.value = "Could not save to device gallery"
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "Could not save to device gallery",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }

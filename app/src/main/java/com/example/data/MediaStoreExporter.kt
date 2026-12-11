@@ -33,21 +33,30 @@ object MediaStoreExporter {
         withContext(Dispatchers.IO) {
             runCatching {
                 val srcFile = File(localFilePath)
-                if (!srcFile.exists()) return@runCatching false
+                if (!srcFile.exists() || srcFile.length() == 0L) return@runCatching false
 
+                val nowSec = System.currentTimeMillis() / 1000L
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
                     put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.DATE_ADDED, nowSec)
+                    put(MediaStore.Images.Media.DATE_MODIFIED, nowSec)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
                         put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/moelzCam")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
                 }
                 val resolver = context.contentResolver
-                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: return@runCatching false
+                val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+                val uri = resolver.insert(collection, values) ?: return@runCatching false
 
-                resolver.openOutputStream(uri)?.use { out ->
+                val stream = resolver.openOutputStream(uri) ?: return@runCatching false
+                stream.use { out ->
                     srcFile.inputStream().use { input -> input.copyTo(out) }
                 }
 

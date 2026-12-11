@@ -128,6 +128,7 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
         composable(Routes.GALLERY) {
             GalleryScreen(
                 photos = photos,
+                toastMessage = toastMessage,
                 onBackToCamera = {
                     if (!navController.popBackStack()) {
                         navController.navigate(Routes.CAMERA)
@@ -139,7 +140,8 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
                 onDeletePhoto = viewModel::deletePhoto,
                 onOpenLightbox = { photo ->
                     navController.navigate(Routes.lightbox(photo.id))
-                }
+                },
+                onClearToast = viewModel::clearToast
             )
         }
 
