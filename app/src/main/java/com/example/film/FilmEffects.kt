@@ -1,0 +1,726 @@
+package com.example.film
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import com.example.model.ColorFlashGel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+object FilmEffects {
+
+    /**
+     * Fast ColorMatrix for real-time 60fps viewfinder preview matching the camera's film stock.
+     */
+    fun buildPreviewColorMatrix(profile: FilmStockProfile, evStep: Float): ColorMatrix {
+        val cm = ColorMatrix()
+        if (profile.isMonochrome) {
+            val sat = ColorMatrix()
+            sat.setSaturation(0f)
+            cm.postConcat(sat)
+        } else if (profile.saturation != 1f) {
+            val sat = ColorMatrix()
+            sat.setSaturation(profile.saturation)
+            cm.postConcat(sat)
+        }
+
+        val c = profile.contrast
+        val evScale = 2f.pow(evStep * 0.45f)
+        val scale = c * evScale
+        val translate = (-0.5f * c + 0.5f + profile.shadowLift * 0.6f) * 255f
+
+        val rGain = scale * (1f + profile.warmth * 0.18f) * profile.redBoost
+        val gGain = scale * (1f - profile.tintMagentaGreen * 0.12f)
+        val bGain = scale * (1f - profile.warmth * 0.18f)
+
+        val toneMatrix = ColorMatrix(
+            floatArrayOf(
+                rGain, 0f, 0f, 0f, translate,
+                0f, gGain, 0f, 0f, translate,
+                0f, 0f, bGain, 0f, translate,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        cm.postConcat(toneMatrix)
+        return cm
+    }
+
+    /**
+     * Pixel-level film curve, color grading, split toning, and luminance-aware organic silver halide grain.
+     */
+    fun applyCurvesAndGrain(
+        src: Bitmap,
+        profile: FilmStockProfile,
+        evStep: Float,
+        flashStrength: Float,
+        colorFlashGel: ColorFlashGel,
+        seed: Long
+    ): Bitmap {
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val evMul = 2f.pow(evStep * 0.5f)
+        val lutR = IntArray(256)
+        val lutG = IntArray(256)
+        val lutB = IntArray(256)
+
+        val lift = (profile.shadowLift * 255f)
+        val rolloff = profile.highlightRolloff
+        val contrast = profile.contrast
+
+        val shR = Color.red(profile.shadowTintColor)
+        val shG = Color.green(profile.shadowTintColor)
+        val shB = Color.blue(profile.shadowTintColor)
+        val hiR = Color.red(profile.highlightTintColor)
+        val hiG = Color.green(profile.highlightTintColor)
+        val hiB = Color.blue(profile.highlightTintColor)
+
+        for (i in 0..255) {
+            val norm = (i / 255f) * evMul
+            // Filmic S-curve + shadow lift + highlight shoulder roll-off
+            val clamped = norm.coerceIn(0f, 1.5f)
+            val shouldered = if (rolloff > 0f && clamped > 0.65f) {
+                0.65f + (clamped - 0.65f) * (1f - rolloff * 1.4f)
+            } else clamped
+            val sCurve = ((shouldered - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+            val lifted = (lift + sCurve * (255f - lift)).coerceIn(0f, 255f)
+
+            var r = lifted * (1f + profile.warmth * 0.16f) * profile.redBoost
+            var g = lifted * (1f - profile.tintMagentaGreen * 0.10f)
+            var b = lifted * (1f - profile.warmth * 0.16f)
+
+            // Split tone shadows & highlights
+            val tNorm = lifted / 255f
+            if (profile.shadowTintStrength > 0f) {
+                val sw = ((1f - tNorm).pow(2.0f)) * profile.shadowTintStrength
+                r = r * (1f - sw) + shR * sw
+                g = g * (1f - sw) + shG * sw
+                b = b * (1f - sw) + shB * sw
+            }
+            if (profile.highlightTintStrength > 0f) {
+                val hw = (tNorm.pow(2.0f)) * profile.highlightTintStrength
+                r = r * (1f - hw) + hiR * hw
+                g = g * (1f - hw) + hiG * hw
+                b = b * (1f - hw) + hiB * hw
+            }
+
+            lutR[i] = r.toInt().coerceIn(0, 255)
+            lutG[i] = g.toInt().coerceIn(0, 255)
+            lutB[i] = b.toInt().coerceIn(0, 255)
+        }
+
+        val rng = Random(seed)
+        val grainAmp = profile.grainAmount * 68f
+        val sat = profile.saturation
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val maxRad = hypot(cx, cy).coerceAtLeast(1f)
+        val gelColor = colorFlashGel.color
+
+        // Precompute coarse grain row jitter if grainCoarse
+        var prevNoise = 0f
+
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            val dy = (y - cy) / maxRad
+            for (x in 0 until w) {
+                val idx = rowOffset + x
+                val px = pixels[idx]
+                var r = lutR[(px shr 16) and 0xFF]
+                var g = lutG[(px shr 8) and 0xFF]
+                var b = lutB[px and 0xFF]
+
+                if (profile.isMonochrome) {
+                    val lum = if (profile.orthoSkinBw) {
+                        // Orthochromatic / wet plate collodion: higher blue sensitivity, smooth skin
+                        (0.24f * r + 0.42f * g + 0.34f * b).toInt().coerceIn(0, 255)
+                    } else {
+                        (0.299f * r + 0.587f * g + 0.114f * b).toInt().coerceIn(0, 255)
+                    }
+                    r = lum; g = lum; b = lum
+                } else {
+                    if (sat != 1f) {
+                        val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                        r = (lum + (r - lum) * sat).toInt().coerceIn(0, 255)
+                        g = (lum + (g - lum) * sat).toInt().coerceIn(0, 255)
+                        b = (lum + (b - lum) * sat).toInt().coerceIn(0, 255)
+                    }
+                    if (profile.yellowBoost != 1f && r > b && g > b) {
+                        val boost = (profile.yellowBoost - 1f) * 0.45f
+                        r = (r + r * boost).toInt().coerceIn(0, 255)
+                        g = (g + g * boost).toInt().coerceIn(0, 255)
+                    }
+                }
+
+                // Flash center falloff & color flash gel
+                if (flashStrength > 0f || gelColor != null) {
+                    val dx = (x - cx) / maxRad
+                    val dist = sqrt(dx * dx + dy * dy)
+                    val flashCenter = exp((-dist * dist * 2.4f).toDouble()).toFloat()
+                    if (flashStrength > 0f) {
+                        val boost = 1f + flashCenter * flashStrength * 0.35f - (1f - flashCenter) * flashStrength * 0.18f
+                        r = (r * boost).toInt().coerceIn(0, 255)
+                        g = (g * boost).toInt().coerceIn(0, 255)
+                        b = (b * boost).toInt().coerceIn(0, 255)
+                    }
+                    if (gelColor != null) {
+                        val gR = (gelColor.red * 255f)
+                        val gG = (gelColor.green * 255f)
+                        val gB = (gelColor.blue * 255f)
+                        val gelMix = 0.28f * (0.4f + 0.6f * flashCenter)
+                        r = (r * (1f - gelMix) + gR * gelMix).toInt().coerceIn(0, 255)
+                        g = (g * (1f - gelMix) + gG * gelMix).toInt().coerceIn(0, 255)
+                        b = (b * (1f - gelMix) + gB * gelMix).toInt().coerceIn(0, 255)
+                    }
+                }
+
+                // Luminance-weighted organic film grain
+                val lumNorm = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                val midtoneWeight = (4f * lumNorm * (1f - lumNorm)).coerceIn(0.25f, 1.0f)
+                val rawNoise = (rng.nextFloat() + rng.nextFloat() - 1f) // triangular ~Gaussian
+                val n = if (profile.grainCoarse) {
+                    prevNoise = prevNoise * 0.42f + rawNoise * 0.58f
+                    prevNoise * grainAmp * midtoneWeight
+                } else {
+                    rawNoise * grainAmp * midtoneWeight
+                }
+
+                val outR = (r + n).toInt().coerceIn(0, 255)
+                val outG = (g + n * 0.96f).toInt().coerceIn(0, 255)
+                val outB = (b + n * 1.04f).toInt().coerceIn(0, 255)
+                pixels[idx] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
+            }
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    /**
+     * Spherical circular fisheye mapping inside a dark frame (WATCH & INS A fisheye).
+     */
+    fun applyCircularFisheye(src: Bitmap, circleOnly: Boolean = true): Bitmap {
+        val size = min(src.width, src.height)
+        val w = if (circleOnly) size else src.width
+        val h = if (circleOnly) size else src.height
+        val srcPixels = IntArray(src.width * src.height)
+        src.getPixels(srcPixels, 0, src.width, 0, 0, src.width, src.height)
+
+        val dstPixels = IntArray(w * h)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val radius = min(w, h) * (if (circleOnly) 0.41f else 0.55f)
+        val srcCx = src.width * 0.5f
+        val srcCy = src.height * 0.5f
+        val srcScale = min(src.width, src.height) * 0.5f
+
+        for (y in 0 until h) {
+            val dy = (y - cy) / radius
+            val dy2 = dy * dy
+            val rowOff = y * w
+            for (x in 0 until w) {
+                val dx = (x - cx) / radius
+                val r2 = dx * dx + dy2
+                if (circleOnly && r2 > 1.0f) {
+                    // Soft optical edge falloff on pitch-black background
+                    dstPixels[rowOff + x] = Color.rgb(8, 6, 4)
+                    continue
+                }
+                val r = sqrt(r2.coerceAtMost(1.0f))
+                val theta = atan2(dy, dx)
+                // Barrel fisheye mapping: r_src = sin(r * PI / 2) or r^0.68
+                val warpedR = sin(r * (PI * 0.48)).toFloat()
+                val sx = (srcCx + cos(theta) * warpedR * srcScale).toInt().coerceIn(0, src.width - 1)
+                val sy = (srcCy + sin(theta) * warpedR * srcScale).toInt().coerceIn(0, src.height - 1)
+                var col = srcPixels[sy * src.width + sx]
+
+                if (circleOnly && r > 0.90f) {
+                    val edgeShade = ((1.0f - r) / 0.10f).coerceIn(0f, 1f)
+                    val rr = (Color.red(col) * edgeShade).toInt()
+                    val gg = (Color.green(col) * edgeShade).toInt()
+                    val bb = (Color.blue(col) * edgeShade).toInt()
+                    col = Color.rgb(rr, gg, bb)
+                }
+                dstPixels[rowOff + x] = col
+            }
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(dstPixels, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    /**
+     * Real-time Swirly Bokeh (Petzval / Voigtlander NOKTON 50mm f/1.5) tangential blur.
+     * Center subject stays razor sharp; outer bokeh rotates tangentially proportional to aperture openness.
+     */
+    fun applySwirlyBokeh(src: Bitmap, aperture: Float): Bitmap {
+        // aperture ranges 1.5 (max swirl) to 8.0 (almost none)
+        val swirlStrength = ((8.0f - aperture.coerceIn(1.5f, 8.0f)) / 6.5f).coerceIn(0f, 1f)
+        if (swirlStrength < 0.04f) return src.copy(Bitmap.Config.ARGB_8888, true)
+
+        val w = src.width
+        val h = src.height
+        val srcPx = IntArray(w * h)
+        src.getPixels(srcPx, 0, w, 0, 0, w, h)
+        val dstPx = IntArray(w * h)
+
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val maxR = hypot(cx, cy).coerceAtLeast(1f)
+        val maxAngle = 0.095f * swirlStrength
+        val samples = 7
+        val halfSamples = samples / 2
+
+        for (y in 0 until h) {
+            val dy = y - cy
+            val rowOff = y * w
+            for (x in 0 until w) {
+                val dx = x - cx
+                val rNorm = hypot(dx, dy) / maxR
+                if (rNorm < 0.28f) {
+                    dstPx[rowOff + x] = srcPx[rowOff + x]
+                    continue
+                }
+                val outerWeight = ((rNorm - 0.28f) / 0.72f).pow(1.6f)
+                val stepAngle = maxAngle * outerWeight / halfSamples
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (s in -halfSamples..halfSamples) {
+                    val a = s * stepAngle
+                    val cosA = cos(a)
+                    val sinA = sin(a)
+                    val sx = (cx + dx * cosA - dy * sinA).toInt().coerceIn(0, w - 1)
+                    val sy = (cy + dx * sinA + dy * cosA).toInt().coerceIn(0, h - 1)
+                    val c = srcPx[sy * w + sx]
+                    sumR += (c shr 16) and 0xFF
+                    sumG += (c shr 8) and 0xFF
+                    sumB += c and 0xFF
+                }
+                dstPx[rowOff + x] = Color.rgb(sumR / samples, sumG / samples, sumB / samples)
+            }
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(dstPx, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    /**
+     * Gentle radial soft-focus / portrait depth falloff blur for 620 B, Portrait Mode (67, 503CW).
+     */
+    fun applyRadialSoftness(src: Bitmap, amount: Float, sharpCenterRadius: Float = 0.35f): Bitmap {
+        if (amount <= 0.02f) return src
+        val w = src.width
+        val h = src.height
+        val srcPx = IntArray(w * h)
+        src.getPixels(srcPx, 0, w, 0, 0, w, h)
+        val dstPx = IntArray(w * h)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val maxR = hypot(cx, cy).coerceAtLeast(1f)
+        val blurRadius = (amount * 6f).toInt().coerceIn(1, 7)
+
+        for (y in 0 until h) {
+            val dy = y - cy
+            val rowOff = y * w
+            for (x in 0 until w) {
+                val dx = x - cx
+                val rNorm = hypot(dx, dy) / maxR
+                if (rNorm < sharpCenterRadius) {
+                    dstPx[rowOff + x] = srcPx[rowOff + x]
+                    continue
+                }
+                val blend = ((rNorm - sharpCenterRadius) / (1f - sharpCenterRadius)).coerceIn(0f, 1f)
+                val step = max(1, (blurRadius * blend).toInt())
+                var sR = 0; var sG = 0; var sB = 0; var cnt = 0
+                for (oy in -step..step step step) {
+                    val sy = (y + oy).coerceIn(0, h - 1)
+                    for (ox in -step..step step step) {
+                        val sx = (x + ox).coerceIn(0, w - 1)
+                        val c = srcPx[sy * w + sx]
+                        sR += (c shr 16) and 0xFF
+                        sG += (c shr 8) and 0xFF
+                        sB += c and 0xFF
+                        cnt++
+                    }
+                }
+                dstPx[rowOff + x] = Color.rgb(sR / cnt, sG / cnt, sB / cnt)
+            }
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(dstPx, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    /**
+     * Applies vignette, randomized light leaks, dust, scratches, and anamorphic horizontal blue flares.
+     */
+    fun applyOpticalOverlays(
+        bitmap: Bitmap,
+        profile: FilmStockProfile,
+        seed: Long
+    ): Bitmap {
+        val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(out)
+        val w = out.width.toFloat()
+        val h = out.height.toFloat()
+        val rng = Random(seed)
+
+        // 1. Anamorphic horizontal blue flare streaks
+        if (profile.anamorphicFlare) {
+            val flarePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+            }
+            val flareY1 = h * (0.28f + rng.nextFloat() * 0.18f)
+            val flareY2 = h * (0.55f + rng.nextFloat() * 0.2f)
+            listOf(flareY1, flareY2).forEachIndexed { idx, fy ->
+                val thickness = h * (if (idx == 0) 0.035f else 0.02f)
+                flarePaint.shader = LinearGradient(
+                    0f, fy, w, fy,
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        Color.argb(90, 40, 140, 255),
+                        Color.argb(150, 130, 210, 255),
+                        Color.argb(90, 40, 140, 255),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, fy - thickness, w, fy + thickness, flarePaint)
+            }
+        }
+
+        // 2. Randomized organic light leaks (Lomo / Instant / Disposable / Vintage)
+        if (profile.lightLeakChance > 0f && rng.nextFloat() < profile.lightLeakChance) {
+            val leakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+            }
+            val leakCount = 1 + rng.nextInt(2)
+            repeat(leakCount) {
+                val onLeft = rng.nextBoolean()
+                val lx = if (onLeft) w * (rng.nextFloat() * 0.16f) else w * (0.84f + rng.nextFloat() * 0.16f)
+                val ly = h * (0.12f + rng.nextFloat() * 0.76f)
+                val rad = max(w, h) * (0.38f + rng.nextFloat() * 0.28f)
+                val isWarmAmber = rng.nextFloat() < 0.75f
+                val inner = if (isWarmAmber) Color.argb(155, 255, 115, 32) else Color.argb(135, 235, 45, 95)
+                val mid = if (isWarmAmber) Color.argb(78, 255, 196, 64) else Color.argb(65, 255, 90, 40)
+                leakPaint.shader = RadialGradient(
+                    lx, ly, rad,
+                    intArrayOf(inner, mid, Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.45f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(lx, ly, rad, leakPaint)
+            }
+        }
+
+        // 3. Vignette
+        if (profile.vignetteShape != VignetteShape.NONE && profile.vignetteStrength > 0f) {
+            val alpha = (profile.vignetteStrength * 230).toInt().coerceIn(0, 235)
+            val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val rad = max(w, h) * when (profile.vignetteShape) {
+                VignetteShape.STRONG_ROUND -> 0.68f
+                VignetteShape.SQUARE_BOX -> 0.64f
+                VignetteShape.ANAMORPHIC_OVAL -> 0.72f
+                else -> 0.80f
+            }
+            vigPaint.shader = RadialGradient(
+                w * 0.5f, h * 0.5f, rad,
+                intArrayOf(Color.TRANSPARENT, Color.argb((alpha * 0.35f).toInt(), 0, 0, 0), Color.argb(alpha, 0, 0, 0)),
+                floatArrayOf(0.42f, 0.76f, 1.0f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h, vigPaint)
+        }
+
+        // 4. Random dust specks & fine emulsion scratches
+        val dustPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        repeat(profile.dustCount) {
+            val dx = rng.nextFloat() * w
+            val dy = rng.nextFloat() * h
+            val r = (0.7f + rng.nextFloat() * 1.8f) * (w / 900f).coerceAtLeast(0.7f)
+            dustPaint.color = if (rng.nextBoolean()) {
+                Color.argb(95 + rng.nextInt(80), 245, 240, 230)
+            } else {
+                Color.argb(90 + rng.nextInt(70), 25, 22, 20)
+            }
+            canvas.drawCircle(dx, dy, r, dustPaint)
+        }
+
+        val scratchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (0.8f + rng.nextFloat() * 0.9f) * (w / 900f).coerceAtLeast(0.7f)
+        }
+        repeat(profile.scratchCount) {
+            val sx = rng.nextFloat() * w
+            val sy = rng.nextFloat() * h
+            val len = h * (0.04f + rng.nextFloat() * 0.14f)
+            val angle = rng.nextFloat() * 0.6f - 0.3f
+            scratchPaint.color = if (rng.nextBoolean()) Color.argb(70, 255, 250, 240) else Color.argb(65, 18, 18, 18)
+            val path = Path().apply {
+                moveTo(sx, sy)
+                quadTo(
+                    sx + sin(angle) * len * 0.5f + (rng.nextFloat() - 0.5f) * 14f,
+                    sy + len * 0.5f,
+                    sx + sin(angle) * len,
+                    sy + len
+                )
+            }
+            canvas.drawPath(path, scratchPaint)
+        }
+
+        return out
+    }
+
+    /**
+     * Applies camera-specific physical film borders, wet plate torn glass edges, WATCH vertical red date stamp,
+     * MOON HDC Reseau crosses, #FR2 yellow frame, 135 Zoom caption/autodate, or Super 8 sprocket.
+     */
+    fun applySignatureFrameAndStamps(
+        bitmap: Bitmap,
+        profile: FilmStockProfile,
+        captionText: String,
+        autodateEnabled: Boolean,
+        seed: Long
+    ): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val rng = Random(seed + 77)
+
+        return when (profile.specialEdge) {
+            SpecialEdgeStyle.WET_PLATE_TORN -> {
+                val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                canvas.drawColor(Color.rgb(245, 244, 240)) // white gallery plate border
+
+                val margin = min(w, h) * 0.045f
+                val innerRect = RectF(margin, margin, w - margin, h - margin)
+
+                // Draw jagged torn wet-plate collodion mask
+                val tornPath = Path()
+                val steps = 36
+                tornPath.moveTo(innerRect.left, innerRect.top)
+                for (i in 1..steps) {
+                    val x = innerRect.left + innerRect.width() * (i / steps.toFloat())
+                    val jitter = (rng.nextFloat() - 0.5f) * margin * 0.55f
+                    tornPath.lineTo(x, innerRect.top + jitter)
+                }
+                for (i in 1..steps) {
+                    val y = innerRect.top + innerRect.height() * (i / steps.toFloat())
+                    val jitter = (rng.nextFloat() - 0.5f) * margin * 0.55f
+                    tornPath.lineTo(innerRect.right + jitter, y)
+                }
+                for (i in steps downTo 0) {
+                    val x = innerRect.left + innerRect.width() * (i / steps.toFloat())
+                    val jitter = (rng.nextFloat() - 0.5f) * margin * 0.55f
+                    tornPath.lineTo(x, innerRect.bottom + jitter)
+                }
+                for (i in steps downTo 0) {
+                    val y = innerRect.top + innerRect.height() * (i / steps.toFloat())
+                    val jitter = (rng.nextFloat() - 0.5f) * margin * 0.55f
+                    tornPath.lineTo(innerRect.left + jitter, y)
+                }
+                tornPath.close()
+
+                canvas.save()
+                canvas.clipPath(tornPath)
+                canvas.drawBitmap(bitmap, 0f, 0f, null)
+
+                // Dark silver nitrate edge stains
+                val stainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = margin * 1.1f
+                    color = Color.argb(165, 16, 15, 14)
+                }
+                canvas.drawPath(tornPath, stainPaint)
+
+                // Random chemical pour blobs near corners
+                val chemPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+                repeat(3) {
+                    val cx = if (rng.nextBoolean()) innerRect.left + rng.nextFloat() * margin * 2f else innerRect.right - rng.nextFloat() * margin * 2f
+                    val cy = innerRect.top + rng.nextFloat() * innerRect.height()
+                    val rad = margin * (1.8f + rng.nextFloat() * 2.2f)
+                    chemPaint.shader = RadialGradient(
+                        cx, cy, rad,
+                        intArrayOf(Color.argb(120, 220, 215, 200), Color.argb(85, 25, 25, 24), Color.TRANSPARENT),
+                        floatArrayOf(0f, 0.5f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawCircle(cx, cy, rad, chemPaint)
+                }
+                canvas.restore()
+                out
+            }
+
+            SpecialEdgeStyle.WATCH_CIRCLE_STAMP -> {
+                val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+                val canvas = Canvas(out)
+                // Vertical red date stamp on bottom-left (PRD: "11 28 19" style vertical red LED)
+                val stampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(225, 42, 32)
+                    textSize = min(w, h) * 0.036f
+                    typeface = Typeface.MONOSPACE
+                    isFakeBoldText = true
+                }
+                val dateStr = "11 28 '19"
+                canvas.save()
+                canvas.translate(w * 0.065f, h * 0.90f)
+                canvas.rotate(-90f)
+                canvas.drawText(dateStr, 0f, 0f, stampPaint)
+                canvas.restore()
+                out
+            }
+
+            SpecialEdgeStyle.FR2_YELLOW_FRAME -> {
+                val padX = (w * 0.055f).toInt()
+                val padTop = (h * 0.055f).toInt()
+                val padBot = (h * 0.13f).toInt()
+                val out = Bitmap.createBitmap(w + padX * 2, h + padTop + padBot, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                canvas.drawColor(Color.rgb(246, 202, 21)) // Iconic #FR2 Yellow
+                canvas.drawBitmap(bitmap, padX.toFloat(), padTop.toFloat(), null)
+
+                val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(20, 20, 20)
+                    textSize = padBot * 0.44f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    letterSpacing = 0.08f
+                }
+                canvas.drawText("#FR2", padX.toFloat(), (h + padTop + padBot * 0.66f), logoPaint)
+
+                val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(35, 35, 35)
+                    textSize = padBot * 0.24f
+                    typeface = Typeface.MONOSPACE
+                    textAlign = Paint.Align.RIGHT
+                }
+                val today = SimpleDateFormat("yy MM dd", Locale.US).format(Date())
+                canvas.drawText("SINGLE-USE • $today", (w + padX).toFloat(), (h + padTop + padBot * 0.62f), subPaint)
+                out
+            }
+
+            SpecialEdgeStyle.INSTANT_POLAROID_FRAME -> {
+                val padSide = (w * 0.065f).toInt()
+                val padTop = (w * 0.065f).toInt()
+                val padBot = (h * 0.21f).toInt()
+                val out = Bitmap.createBitmap(w + padSide * 2, h + padTop + padBot, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                canvas.drawColor(Color.rgb(244, 242, 236)) // Warm instant paper white
+
+                // Subtle inner shadow around print window
+                val frameShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(215, 212, 204)
+                }
+                canvas.drawRect(
+                    padSide - 3f,
+                    padTop - 3f,
+                    (padSide + w + 3).toFloat(),
+                    (padTop + h + 3).toFloat(),
+                    frameShadow
+                )
+                canvas.drawBitmap(bitmap, padSide.toFloat(), padTop.toFloat(), null)
+                out
+            }
+
+            SpecialEdgeStyle.MOON_HDC_RESEAU -> {
+                val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+                val canvas = Canvas(out)
+                val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(175, 235, 235, 235)
+                    strokeWidth = (w / 500f).coerceAtLeast(1.5f)
+                }
+                val arm = min(w, h) * 0.018f
+                val grid = listOf(0.25f, 0.5f, 0.75f)
+                for (gx in grid) {
+                    for (gy in grid) {
+                        val px = w * gx
+                        val py = h * gy
+                        canvas.drawLine(px - arm, py, px + arm, py, crossPaint)
+                        canvas.drawLine(px, py - arm, px, py + arm, crossPaint)
+                    }
+                }
+                val stampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(215, 245, 200, 60)
+                    textSize = min(w, h) * 0.026f
+                    typeface = Typeface.MONOSPACE
+                }
+                canvas.drawText("HDC-500EL/M  AS11-69", w * 0.05f, h * 0.95f, stampPaint)
+                out
+            }
+
+            SpecialEdgeStyle.SUPER8_SPROCKET -> {
+                val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+                val canvas = Canvas(out)
+                val stripW = w * 0.085f
+                val blackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(10, 10, 10) }
+                canvas.drawRect(0f, 0f, stripW, h.toFloat(), blackPaint)
+
+                // Super 8 sprocket hole centered vertically on left strip
+                val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(238, 236, 228) }
+                val holeRect = RectF(
+                    stripW * 0.22f,
+                    h * 0.42f,
+                    stripW * 0.78f,
+                    h * 0.58f
+                )
+                canvas.drawRoundRect(holeRect, stripW * 0.14f, stripW * 0.14f, holePaint)
+                out
+            }
+
+            SpecialEdgeStyle.NONE -> {
+                if (captionText.isNotBlank() || autodateEnabled) {
+                    val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+                    val canvas = Canvas(out)
+                    if (captionText.isNotBlank()) {
+                        val capPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb(235, 255, 248, 225)
+                            textSize = min(w, h) * 0.055f
+                            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                            setShadowLayer(4f, 2f, 2f, Color.argb(180, 0, 0, 0))
+                        }
+                        canvas.drawText(captionText, w * 0.06f, h * 0.92f, capPaint)
+                    }
+                    if (autodateEnabled) {
+                        val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.rgb(255, 110, 40)
+                            textSize = min(w, h) * 0.036f
+                            typeface = Typeface.MONOSPACE
+                            textAlign = Paint.Align.RIGHT
+                        }
+                        val jpDate = SimpleDateFormat("''yy MM dd", Locale.US).format(Date())
+                        canvas.drawText(jpDate, w * 0.94f, h * 0.92f, datePaint)
+                    }
+                    out
+                } else {
+                    bitmap
+                }
+            }
+        }
+    }
+}

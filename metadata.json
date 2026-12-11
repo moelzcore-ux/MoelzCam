@@ -1,0 +1,6 @@
+{
+  "name": "moelzCam",
+  "description": "Analog film camera simulator featuring 21 distinct mechanical camera bodies, authentic film stock curves, grain, light leaks, developing, and Swirly 2 Lightbox.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

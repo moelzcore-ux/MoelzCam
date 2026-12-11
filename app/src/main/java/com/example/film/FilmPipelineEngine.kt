@@ -1,0 +1,274 @@
+package com.example.film
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import com.example.model.AspectRatioOption
+import com.example.model.CameraControlState
+import com.example.model.CameraSpec
+import com.example.model.ColorFlashGel
+import com.example.model.FilmPresetId
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+object FilmPipelineEngine {
+
+    /**
+     * Step 1-7 of Global Film Pipeline (PRD Section 9):
+     * Crop -> Special Optics -> Curves & Grain -> Dust/Light Leak/Vignette -> Signature Borders/Stamps
+     */
+    fun processSingleFrame(
+        rawBitmap: Bitmap,
+        spec: CameraSpec,
+        controls: CameraControlState,
+        seed: Long = System.currentTimeMillis(),
+        maxDimension: Int = 1280
+    ): Bitmap {
+        val profile = FilmStockProfiles.get(spec.filterPreset)
+        val ratioOption = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }
+        val effectiveRatio = if (spec.id == "135-zoom" && controls.panoramaEnabled) {
+            AspectRatioOption.RATIO_PANO.ratio
+        } else {
+            ratioOption.ratio
+        }
+
+        // 1. Zoom crop if applicable (135 M6 28/52mm, 135 Zoom, VID 8 T/W)
+        val zoomRatio = when (spec.id) {
+            "135-m6" -> if (controls.is52mmLens) 1.75f else 1.0f
+            "135-zoom", "vid-8" -> controls.zoomFactor.coerceIn(1.0f, 2.5f)
+            else -> 1.0f
+        }
+        val zoomed = cropZoom(rawBitmap, zoomRatio)
+
+        // 2. Aspect ratio crop & resize to balanced target resolution
+        val cropped = cropToAspectAndScale(zoomed, effectiveRatio, maxDimension)
+
+        // 3. Optical pre-effects (fisheye / swirly bokeh / soft focus / portrait mode)
+        val opticallyProcessed = when {
+            profile.fisheyeDistortion -> FilmEffects.applyCircularFisheye(cropped, circleOnly = true)
+            spec.id == "ins-a" && controls.insALens.name == "FISHEYE" ->
+                FilmEffects.applyCircularFisheye(cropped, circleOnly = false)
+            spec.supportsSwirlyLightbox -> FilmEffects.applySwirlyBokeh(cropped, aperture = 1.5f)
+            controls.portraitMode -> FilmEffects.applyRadialSoftness(cropped, amount = 0.72f, sharpCenterRadius = 0.34f)
+            spec.id == "135-m6" && controls.is52mmLens ->
+                FilmEffects.applyRadialSoftness(cropped, amount = 0.45f, sharpCenterRadius = 0.38f)
+            profile.softFocusAmount > 0f ->
+                FilmEffects.applyRadialSoftness(cropped, amount = profile.softFocusAmount, sharpCenterRadius = 0.25f)
+            else -> cropped
+        }
+
+        // 4. Curves, Color, Luminance Grain, Flash & Color Gel
+        val flashStrength = when {
+            spec.id == "fr2" -> 0.85f
+            spec.id == "minilux" && controls.rearStreetMode -> 0.75f
+            controls.flashEnabled -> 0.70f
+            else -> 0f
+        }
+        val gel = if (spec.id == "ins-a") controls.colorFlashGel else ColorFlashGel.NONE
+        val graded = FilmEffects.applyCurvesAndGrain(
+            src = opticallyProcessed,
+            profile = profile,
+            evStep = controls.evStep,
+            flashStrength = flashStrength,
+            colorFlashGel = gel,
+            seed = seed
+        )
+
+        // 5. Dust, Scratches, Light Leaks, Vignette, Anamorphic Flare
+        val withOverlays = FilmEffects.applyOpticalOverlays(graded, profile, seed)
+
+        // 6. Signature Edges & Stamps
+        val caption = if (spec.id == "135-zoom") {
+            CameraControlState.ZOOM_CAPTIONS.getOrElse(controls.captionIndex) { "" }
+        } else ""
+        val autodate = spec.id == "135-zoom" && controls.autodateEnabled
+
+        return FilmEffects.applySignatureFrameAndStamps(
+            bitmap = withOverlays,
+            profile = profile,
+            captionText = caption,
+            autodateEnabled = autodate,
+            seed = seed
+        )
+    }
+
+    /**
+     * Stacks two exposures onto one frame using analog Screen blend (Wide 17 MX, INS A MX).
+     */
+    fun blendDoubleExposure(firstFrame: Bitmap, secondFrame: Bitmap): Bitmap {
+        val w = min(firstFrame.width, secondFrame.width)
+        val h = min(firstFrame.height, secondFrame.height)
+        val base = Bitmap.createScaledBitmap(firstFrame, w, h, true)
+        val top = Bitmap.createScaledBitmap(secondFrame, w, h, true)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawBitmap(base, 0f, 0f, null)
+        val screenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+            alpha = 220
+        }
+        canvas.drawBitmap(top, 0f, 0f, screenPaint)
+        return out
+    }
+
+    /**
+     * Stitches 2 vertical half-frame shots into a single Pen diptych with dark film divider.
+     */
+    fun stitchPenDiptych(topRaw: Bitmap, bottomRaw: Bitmap, controls: CameraControlState): Bitmap {
+        val spec = com.example.model.CameraCatalog.byId("pen")
+        val f1 = processSingleFrame(topRaw, spec, controls, seed = System.nanoTime(), maxDimension = 900)
+        val f2 = processSingleFrame(bottomRaw, spec, controls, seed = System.nanoTime() + 19, maxDimension = 900)
+
+        val frameW = min(f1.width, f2.width)
+        val frameH = (frameW * 0.68f).roundToInt()
+        val gap = (frameW * 0.035f).roundToInt().coerceAtLeast(10)
+        val border = (frameW * 0.045f).roundToInt().coerceAtLeast(12)
+
+        val totalW = frameW + border * 2
+        val totalH = frameH * 2 + gap + border * 2
+        val out = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.rgb(16, 16, 15))
+
+        val s1 = Bitmap.createScaledBitmap(f1, frameW, frameH, true)
+        val s2 = Bitmap.createScaledBitmap(f2, frameW, frameH, true)
+        canvas.drawBitmap(s1, border.toFloat(), border.toFloat(), null)
+        canvas.drawBitmap(s2, border.toFloat(), (border + frameH + gap).toFloat(), null)
+        return out
+    }
+
+    /**
+     * Stitches 4 sequential frames into a vertical Supersampler 1234 strip!
+     */
+    fun stitchSupersamplerStrip(frames: List<Bitmap>, controls: CameraControlState): Bitmap {
+        val spec = com.example.model.CameraCatalog.byId("1234")
+        val processed = frames.take(4).mapIndexed { i, bmp ->
+            val cropped = cropToAspectAndScale(bmp, 1.55f, 820)
+            val profile = FilmStockProfiles.get(FilmPresetId.LOMO_SUPERSAMPLER)
+            val graded = FilmEffects.applyCurvesAndGrain(
+                src = cropped,
+                profile = profile,
+                evStep = controls.evStep,
+                flashStrength = 0f,
+                colorFlashGel = ColorFlashGel.NONE,
+                seed = System.nanoTime() + i * 31L
+            )
+            FilmEffects.applyOpticalOverlays(graded, profile, System.nanoTime() + i * 53L)
+        }
+        val frameW = processed.minOf { it.width }
+        val frameH = (frameW / 1.55f).roundToInt()
+        val gap = (frameW * 0.03f).roundToInt().coerceAtLeast(8)
+        val pad = (frameW * 0.05f).roundToInt().coerceAtLeast(14)
+
+        val out = Bitmap.createBitmap(
+            frameW + pad * 2,
+            frameH * processed.size + gap * (processed.size - 1) + pad * 2,
+            Bitmap.Config.ARGB_8888
+        )
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.rgb(12, 12, 12))
+        processed.forEachIndexed { idx, frame ->
+            val scaled = Bitmap.createScaledBitmap(frame, frameW, frameH, true)
+            val y = pad + idx * (frameH + gap)
+            canvas.drawBitmap(scaled, pad.toFloat(), y.toFloat(), null)
+        }
+        return out
+    }
+
+    /**
+     * Stitches 4 exposures into a 2x2 6x7 frame for camera "67".
+     */
+    fun stitchQuad67(frames: List<Bitmap>, controls: CameraControlState): Bitmap {
+        val spec = com.example.model.CameraCatalog.byId("67")
+        val processed = frames.take(4).mapIndexed { i, bmp ->
+            processSingleFrame(bmp, spec, controls, seed = System.nanoTime() + i * 47L, maxDimension = 720)
+        }
+        val cellW = processed.minOf { it.width }
+        val cellH = processed.minOf { it.height }
+        val gap = (cellW * 0.025f).roundToInt().coerceAtLeast(6)
+        val pad = (cellW * 0.03f).roundToInt().coerceAtLeast(8)
+
+        val out = Bitmap.createBitmap(
+            cellW * 2 + gap + pad * 2,
+            cellH * 2 + gap + pad * 2,
+            Bitmap.Config.ARGB_8888
+        )
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.rgb(14, 14, 14))
+        processed.forEachIndexed { idx, frame ->
+            val col = idx % 2
+            val row = idx / 2
+            val scaled = Bitmap.createScaledBitmap(frame, cellW, cellH, true)
+            canvas.drawBitmap(
+                scaled,
+                (pad + col * (cellW + gap)).toFloat(),
+                (pad + row * (cellH + gap)).toFloat(),
+                null
+            )
+        }
+        return out
+    }
+
+    /**
+     * Processes one Super 8 frame for VID 8 with subtle gate flicker and moving grain.
+     */
+    fun processSuper8Frame(rawFrame: Bitmap, zoomFactor: Float, frameIndex: Int): Bitmap {
+        val spec = com.example.model.CameraCatalog.byId("vid-8")
+        val rng = Random(frameIndex * 997L + 13L)
+        val flickerEv = (rng.nextFloat() - 0.5f) * 0.25f
+        val controls = CameraControlState(
+            cameraId = "vid-8",
+            evStep = flickerEv,
+            zoomFactor = zoomFactor
+        )
+        return processSingleFrame(
+            rawBitmap = rawFrame,
+            spec = spec,
+            controls = controls,
+            seed = frameIndex * 313L + System.nanoTime(),
+            maxDimension = 540
+        )
+    }
+
+    private fun cropZoom(src: Bitmap, zoomFactor: Float): Bitmap {
+        if (zoomFactor <= 1.02f) return src
+        val newW = (src.width / zoomFactor).roundToInt().coerceAtLeast(10)
+        val newH = (src.height / zoomFactor).roundToInt().coerceAtLeast(10)
+        val x = ((src.width - newW) / 2).coerceAtLeast(0)
+        val y = ((src.height - newH) / 2).coerceAtLeast(0)
+        return Bitmap.createBitmap(src, x, y, newW, newH)
+    }
+
+    fun cropToAspectAndScale(src: Bitmap, targetAspect: Float, maxDim: Int): Bitmap {
+        val srcW = src.width.toFloat()
+        val srcH = src.height.toFloat()
+        val srcAspect = srcW / srcH
+
+        val cropW: Int
+        val cropH: Int
+        if (srcAspect > targetAspect) {
+            cropH = src.height
+            cropW = (srcH * targetAspect).roundToInt().coerceIn(1, src.width)
+        } else {
+            cropW = src.width
+            cropH = (srcW / targetAspect).roundToInt().coerceIn(1, src.height)
+        }
+        val startX = ((src.width - cropW) / 2).coerceAtLeast(0)
+        val startY = ((src.height - cropH) / 2).coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(src, startX, startY, cropW, cropH)
+
+        val longest = maxOf(cropW, cropH)
+        if (longest <= maxDim) return cropped
+        val scale = maxDim.toFloat() / longest.toFloat()
+        return Bitmap.createScaledBitmap(
+            cropped,
+            (cropW * scale).roundToInt().coerceAtLeast(1),
+            (cropH * scale).roundToInt().coerceAtLeast(1),
+            true
+        )
+    }
+}

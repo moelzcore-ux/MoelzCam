@@ -1,0 +1,67 @@
+package com.example
+
+import com.example.film.FilmStockProfiles
+import com.example.film.SpecialEdgeStyle
+import com.example.model.AspectRatioOption
+import com.example.model.CameraCatalog
+import com.example.model.CameraCategory
+import com.example.model.FilmPresetId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ExampleUnitTest {
+
+    @Test
+    fun catalogHasExactly21CamerasAndNoProhibitedTerms() {
+        val cameras = CameraCatalog.cameras
+        assertEquals(21, cameras.size)
+        assertEquals("wide-17", cameras.first().id)
+        assertEquals("vid-8", cameras.last().id)
+
+        val bannedFull = listOf("lunar rabbits", "store", "$1.99")
+        cameras.forEach { cam ->
+            val combined = "${cam.id} ${cam.name} ${cam.inspiration} ${cam.description}".lowercase()
+            bannedFull.forEach { word ->
+                assertFalse("Prohibited term '$word' in ${cam.name}", combined.contains(word))
+            }
+            assertFalse("Standalone 'PRO' in ${cam.name}", Regex("\\bpro\\b").containsMatchIn(cam.name.lowercase()))
+            assertFalse("Standalone 'GET' in ${cam.name}", Regex("\\bget\\b").containsMatchIn(cam.name.lowercase()))
+        }
+    }
+
+    @Test
+    fun all21FilmProfilesAreConfiguredWithExpectedCharacteristics() {
+        FilmPresetId.entries.forEach { preset ->
+            val profile = FilmStockProfiles.get(preset)
+            assertEquals(preset, profile.presetId)
+            assertTrue("Grain must be positive for $preset", profile.grainAmount > 0f)
+        }
+
+        val wetPlate = FilmStockProfiles.get(FilmPresetId.WET_PLATE_BW)
+        assertTrue(wetPlate.isMonochrome)
+        assertTrue(wetPlate.orthoSkinBw)
+        assertEquals(SpecialEdgeStyle.WET_PLATE_TORN, wetPlate.specialEdge)
+
+        val watch = FilmStockProfiles.get(FilmPresetId.WATCH_FISHEYE_NATURAL)
+        assertTrue(watch.fisheyeDistortion)
+        assertEquals(SpecialEdgeStyle.WATCH_CIRCLE_STAMP, watch.specialEdge)
+
+        val anamorphic = FilmStockProfiles.get(FilmPresetId.ANAMORPHIC_CINEMATIC)
+        assertTrue(anamorphic.anamorphicFlare)
+
+        val wide17 = CameraCatalog.byId("wide-17")
+        assertEquals(
+            listOf(AspectRatioOption.RATIO_3_2, AspectRatioOption.RATIO_1_1, AspectRatioOption.RATIO_1_2),
+            wide17.ratios
+        )
+
+        val vid8 = CameraCatalog.byId("vid-8")
+        assertTrue(vid8.isVideoCamera)
+        assertTrue(CameraCategory.VIDEO in vid8.categories)
+
+        val swirly2 = CameraCatalog.byId("swirly-2")
+        assertTrue(swirly2.supportsSwirlyLightbox)
+    }
+}

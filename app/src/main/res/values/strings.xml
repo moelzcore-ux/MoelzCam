@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">moelzCam</string>
+    <string name="cd_camera_library">Camera Library</string>
+    <string name="cd_gallery">Photo Gallery</string>
+    <string name="cd_shutter">Take Photo</string>
+    <string name="cd_import_photo">Import Photo</string>
+    <string name="cd_flip_camera">Switch Camera</string>
+    <string name="cd_share_photo">Share Photo</string>
+    <string name="cd_save_photo">Save to Device Gallery</string>
+    <string name="cd_delete_photo">Delete Photo</string>
+    <string name="cd_lightbox">Open Lightbox</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_agitate_film">Agitate Film to Speed Up Developing</string>
+</resources>
