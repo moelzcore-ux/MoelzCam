@@ -26,11 +26,16 @@ object CameraCatalog {
             inspiration = "Inspired by Mamiya 7 II",
             formatLabel = "Medium Format 6x7",
             lensLabel = "80mm f/4 Rangefinder",
-            filmLabel = "Medium Format Natural",
-            description = "Portable 6x7 medium format rangefinder with smooth highlight roll-off, fine detail, exposure dial (-2 to +2), and cocking advance lever.",
+            filmLabel = "Kodak Vision3 500T",
+            description = "Portable 6x7 medium format rangefinder loaded with Kodak Vision3 500T cinema stock: deep cyan-teal shadows, warm golden highlights, Portrait/Landscape framing, optional Helios/Petzval Swirly Bokeh, EV dial (-2 to +2), and cocking lever.",
             categories = setOf(CameraCategory.MEDIUM_FORMAT),
-            ratios = listOf(AspectRatioOption.RATIO_6_7),
-            controls = listOf(CameraControlType.EV_DIAL, CameraControlType.FILM_ADVANCE),
+            ratios = listOf(AspectRatioOption.RATIO_6_7, AspectRatioOption.RATIO_7_6),
+            controls = listOf(
+                CameraControlType.EV_DIAL,
+                CameraControlType.FILM_ADVANCE,
+                CameraControlType.FORMAT_SWITCH,
+                CameraControlType.SWIRLY_BOKEH_TOGGLE
+            ),
             filterPreset = FilmPresetId.MEDIUM_FORMAT_SOFT
         ),
         CameraSpec(
@@ -71,19 +76,6 @@ object CameraCatalog {
             ratios = listOf(AspectRatioOption.RATIO_1_1),
             controls = emptyList(),
             filterPreset = FilmPresetId.IRON_OLD_TONE
-        ),
-        CameraSpec(
-            id = "moon",
-            name = "MOON",
-            inspiration = "Inspired by Hasselblad Data Camera (HDC)",
-            formatLabel = "Medium Format 6x6",
-            lensLabel = "Space Biogon 60mm",
-            filmLabel = "Lunar B/W High Contrast",
-            description = "50th anniversary lunar mission silver body with yellow accents, high-contrast monochrome film, Reseau crosses, and HDC telemetry stamp.",
-            categories = setOf(CameraCategory.MEDIUM_FORMAT),
-            ratios = listOf(AspectRatioOption.RATIO_1_1),
-            controls = emptyList(),
-            filterPreset = FilmPresetId.MOON_BW_HIGH_CONTRAST
         ),
         CameraSpec(
             id = "lf",
@@ -234,19 +226,6 @@ object CameraCatalog {
 
         // 8D. Lensa dan Efek Khusus
         CameraSpec(
-            id = "2-35",
-            name = "2.35",
-            inspiration = "Anamorphic Cinema Lens Fans",
-            formatLabel = "Anamorphic 2.35:1",
-            lensLabel = "1.85x Anamorphic",
-            filmLabel = "Cinema Teal & Flare",
-            description = "Rectangular anamorphic front glass producing ultra-wide 2.35:1 cinema frames with horizontal blue lens flares, oval bokeh, and gentle barrel curve.",
-            categories = setOf(CameraCategory.SPECIAL),
-            ratios = listOf(AspectRatioOption.RATIO_2_35_1),
-            controls = emptyList(),
-            filterPreset = FilmPresetId.ANAMORPHIC_CINEMATIC
-        ),
-        CameraSpec(
             id = "swirly-2",
             name = "Swirly 2",
             inspiration = "Inspired by Voigtlander NOKTON 50mm f/1.5",
@@ -259,19 +238,6 @@ object CameraCatalog {
             controls = listOf(CameraControlType.LIGHTBOX_APERTURE),
             filterPreset = FilmPresetId.SWIRLY_BOKEH_50MM,
             supportsSwirlyLightbox = true
-        ),
-        CameraSpec(
-            id = "watch",
-            name = "WATCH",
-            inspiration = "330-Component Wristwatch Camera",
-            formatLabel = "Circular Fisheye",
-            lensLabel = "Circular Fisheye",
-            filmLabel = "Natural Fisheye",
-            description = "Live ticking skeleton watch movement concealing a circular fisheye lens. Turn crown or press the gold shutter for circular prints with red date stamp.",
-            categories = setOf(CameraCategory.SPECIAL),
-            ratios = listOf(AspectRatioOption.RATIO_1_1),
-            controls = listOf(CameraControlType.WATCH_CROWN),
-            filterPreset = FilmPresetId.WATCH_FISHEYE_NATURAL
         ),
 
         // 8E. Collab dan Video

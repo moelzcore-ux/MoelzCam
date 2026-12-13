@@ -206,7 +206,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     fun onRawPhotoCaptured(rawBitmap: Bitmap) {
         val spec = activeCamera.value
         val controls = controlsByCamera.value[spec.id] ?: CameraControlState(spec.id)
-        val isHeavy = spec.id in setOf("503cw", "lf", "120-m7", "67", "moon")
+        val isHeavy = spec.id in setOf("503cw", "lf", "120-m7", "67")
         ShutterSoundEngine.playMechanicalShutter(isHeavyMediumFormat = isHeavy)
 
         viewModelScope.launch {

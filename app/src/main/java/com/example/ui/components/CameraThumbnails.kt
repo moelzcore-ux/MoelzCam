@@ -91,14 +91,6 @@ fun CameraBodyThumbnail(
                 drawCircle(BrushedSilver, w * 0.13f, Offset(w * 0.50f, h * 0.52f), style = Stroke(w * 0.025f))
             }
 
-            "moon" -> {
-                // Silver Hasselblad Data Camera with yellow NASA accent
-                drawRoundRect(BrushedSilver, Offset(w * 0.16f, h * 0.14f), Size(w * 0.68f, h * 0.72f), CornerRadius(w * 0.08f))
-                drawCircle(Color(0xFF141414), w * 0.22f, Offset(w * 0.50f, h * 0.52f))
-                drawCircle(Color(0xFF34495E), w * 0.13f, Offset(w * 0.50f, h * 0.52f))
-                drawCircle(Color(0xFFF5B800), w * 0.055f, Offset(w * 0.74f, h * 0.26f))
-            }
-
             "lf" -> {
                 // Large Format bellows + black box + brass button bottom right
                 drawRoundRect(Color(0xFF3A3A38), Offset(w * 0.22f, h * 0.08f), Size(w * 0.56f, h * 0.14f), CornerRadius(w * 0.03f))
@@ -192,14 +184,6 @@ fun CameraBodyThumbnail(
                 drawCircle(BrushedSilverLight, w * 0.11f, Offset(w * 0.66f, h * 0.50f), style = Stroke(w * 0.035f))
             }
 
-            "2-35" -> {
-                // Anamorphic black body with rectangular 1.85x lens
-                drawRoundRect(LeatherBlack, Offset(w * 0.10f, h * 0.20f), Size(w * 0.80f, h * 0.60f), CornerRadius(w * 0.08f))
-                drawCircle(Color(0xFF101010), w * 0.22f, Offset(w * 0.50f, h * 0.50f))
-                drawRoundRect(Color(0xFF1F3B5C), Offset(w * 0.42f, h * 0.36f), Size(w * 0.16f, h * 0.28f), CornerRadius(w * 0.03f))
-                drawCircle(BrushedSilverDark, w * 0.22f, Offset(w * 0.50f, h * 0.50f), style = Stroke(w * 0.025f))
-            }
-
             "swirly-2" -> {
                 // Voigtlander silver & black rangefinder with brass/gold knob
                 drawRoundRect(BrushedSilver, Offset(w * 0.08f, h * 0.24f), Size(w * 0.84f, h * 0.54f), CornerRadius(w * 0.07f))
@@ -207,16 +191,6 @@ fun CameraBodyThumbnail(
                 drawCircle(Color(0xFF141414), w * 0.20f, Offset(w * 0.50f, h * 0.53f))
                 drawCircle(Color(0xFF42315E), w * 0.12f, Offset(w * 0.50f, h * 0.53f))
                 drawCircle(BrassGold, w * 0.055f, Offset(w * 0.78f, h * 0.30f))
-            }
-
-            "watch" -> {
-                // Black rectangular body with skeleton watch dial in center + twin gold buttons
-                drawRoundRect(LeatherBlack, Offset(w * 0.08f, h * 0.24f), Size(w * 0.84f, h * 0.52f), CornerRadius(w * 0.06f))
-                drawCircle(Color(0xFF1A1A18), w * 0.22f, Offset(w * 0.50f, h * 0.50f))
-                drawCircle(Color(0xFF3E3E3B), w * 0.22f, Offset(w * 0.50f, h * 0.50f), style = Stroke(w * 0.045f))
-                drawCircle(BrassGold, w * 0.07f, Offset(w * 0.50f, h * 0.50f), style = Stroke(w * 0.025f))
-                drawCircle(BrassGold, w * 0.05f, Offset(w * 0.20f, h * 0.50f))
-                drawCircle(BrassGold, w * 0.06f, Offset(w * 0.80f, h * 0.50f))
             }
 
             "fr2" -> {

@@ -15,7 +15,6 @@ enum class FilmPresetId {
     MEDIUM_FORMAT_CLEAN,
     FUJIFILM_COOL_PRO,
     IRON_OLD_TONE,
-    MOON_BW_HIGH_CONTRAST,
     WET_PLATE_BW,
     EARLY_35MM_WARM,
     FUJIFILM_PRO_NATURAL,
@@ -26,9 +25,7 @@ enum class FilmPresetId {
     BROWNIE_SOFT_DREAMY,
     INSTANT_LOMO_POP,
     LOMO_SUPERSAMPLER,
-    ANAMORPHIC_CINEMATIC,
     SWIRLY_BOKEH_50MM,
-    WATCH_FISHEYE_NATURAL,
     FR2_DISPOSABLE_FLASH,
     SUPER8_WARM_GRAIN
 }
@@ -58,9 +55,9 @@ enum class CameraControlType {
     BURST_NOW,
     PULL_RING_1234,
     LIGHTBOX_APERTURE,
-    WATCH_CROWN,
     ZOOM_TW_VIDEO,
-    VIDEO_RECORD
+    VIDEO_RECORD,
+    SWIRLY_BOKEH_TOGGLE
 }
 
 enum class AspectRatioOption(val label: String, val ratio: Float) {
@@ -68,9 +65,9 @@ enum class AspectRatioOption(val label: String, val ratio: Float) {
     RATIO_1_1("1:1", 1f),
     RATIO_1_2("1:2", 0.5f),
     RATIO_6_7("6:7", 6f / 7f),
+    RATIO_7_6("7:6", 7f / 6f),
     RATIO_3_4("3:4", 3f / 4f),
     RATIO_4_3("4:3", 4f / 3f),
-    RATIO_2_35_1("2.35:1", 2.35f),
     RATIO_PANO("PANO", 2.8f),
     RATIO_INSTANT("INSTANT", 0.82f),
     RATIO_DIPTYCH("DIPTYCH", 0.72f),

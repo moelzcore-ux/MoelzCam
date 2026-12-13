@@ -54,7 +54,6 @@ import com.example.R
 import com.example.model.CameraControlState
 import com.example.model.CameraSpec
 import com.example.ui.components.AnalogViewfinderBox
-import com.example.ui.components.Anamorphic235Body
 import com.example.ui.components.Brownie620BBody
 import com.example.ui.components.Camera135ABody
 import com.example.ui.components.Camera135M6Body
@@ -69,12 +68,10 @@ import com.example.ui.components.InsABody
 import com.example.ui.components.LargeFormatWetPlateBody
 import com.example.ui.components.M7Body
 import com.example.ui.components.MiniluxBody
-import com.example.ui.components.MoonBody
 import com.example.ui.components.PenHalfFrameBody
 import com.example.ui.components.Supersampler1234Body
 import com.example.ui.components.Swirly2Body
 import com.example.ui.components.Vid8Super8Body
-import com.example.ui.components.WatchFisheyeBody
 import com.example.ui.components.Wide17Body
 import com.example.ui.theme.DarkroomBlack
 import com.example.ui.theme.DarkroomSurface
@@ -274,7 +271,7 @@ fun CameraShootingScreen(
                     spec = spec,
                     controls = controls,
                     modifier = vfMod,
-                    isCircularFisheye = spec.id == "watch" || (spec.id == "ins-a" && controls.insALens.name == "FISHEYE"),
+                    isCircularFisheye = (spec.id == "ins-a" && controls.insALens.name == "FISHEYE"),
                     isGroundGlass = spec.id == "lf",
                     isWaistFinder = spec.id == "503cw",
                     isOpticalRangefinder = spec.id == "135-tc" && !controls.isLcdViewfinder,
@@ -292,7 +289,6 @@ fun CameraShootingScreen(
                 "67" -> Camera67Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
                 "503cw" -> Hasselblad503CWBody(controls, onUpdateControls, onOpenLibrary, triggerShutter, viewfinderSlot)
                 "happiness" -> HappinessBody(triggerShutter, viewfinderSlot)
-                "moon" -> MoonBody(triggerShutter, viewfinderSlot)
                 "lf" -> LargeFormatWetPlateBody(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
                 "135-a" -> Camera135ABody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
                 "minilux" -> MiniluxBody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
@@ -303,9 +299,7 @@ fun CameraShootingScreen(
                 "620-b" -> Brownie620BBody(triggerShutter, viewfinderSlot)
                 "ins-a" -> InsABody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
                 "1234" -> Supersampler1234Body(isProcessingShot, captureBridge, onSupersamplerBurstFrames, viewfinderSlot)
-                "2-35" -> Anamorphic235Body(triggerShutter, viewfinderSlot)
                 "swirly-2" -> Swirly2Body(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
-                "watch" -> WatchFisheyeBody(onOpenLibrary, triggerShutter, viewfinderSlot)
                 "fr2" -> Fr2DisposableBody(triggerShutter, viewfinderSlot)
                 "vid-8" -> Vid8Super8Body(
                     controls = controls,

@@ -103,10 +103,17 @@ object FilmEffects {
             val norm = (i / 255f) * evMul
             // Filmic S-curve + shadow lift + highlight shoulder roll-off
             val clamped = norm.coerceIn(0f, 1.5f)
-            val shouldered = if (rolloff > 0f && clamped > 0.65f) {
-                0.65f + (clamped - 0.65f) * (1f - rolloff * 1.4f)
+            val shouldered = if (rolloff > 0f && clamped > 0.62f) {
+                0.62f + (clamped - 0.62f) * (1f - rolloff * 1.45f)
             } else clamped
-            val sCurve = ((shouldered - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+            val sCurve = if (profile.cinemaVision500T) {
+                val t = shouldered.coerceIn(0f, 1f)
+                val smooth = t * t * (3f - 2f * t)
+                val lin = ((t - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+                (lin * 0.62f + smooth * 0.38f).coerceIn(0f, 1f)
+            } else {
+                ((shouldered - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+            }
             val lifted = (lift + sCurve * (255f - lift)).coerceIn(0f, 255f)
 
             var r = lifted * (1f + profile.warmth * 0.16f) * profile.redBoost
@@ -116,13 +123,19 @@ object FilmEffects {
             // Split tone shadows & highlights
             val tNorm = lifted / 255f
             if (profile.shadowTintStrength > 0f) {
-                val sw = ((1f - tNorm).pow(2.0f)) * profile.shadowTintStrength
+                val shadowCurve = if (profile.cinemaVision500T) {
+                    // Preserve deep cinema black floor while tinting darks & lower-mids cyan-teal
+                    ((1f - tNorm).pow(1.65f)) * (0.28f + 0.72f * (tNorm * 4f).coerceIn(0f, 1f))
+                } else {
+                    (1f - tNorm).pow(2.0f)
+                }
+                val sw = shadowCurve * profile.shadowTintStrength
                 r = r * (1f - sw) + shR * sw
                 g = g * (1f - sw) + shG * sw
                 b = b * (1f - sw) + shB * sw
             }
             if (profile.highlightTintStrength > 0f) {
-                val hw = (tNorm.pow(2.0f)) * profile.highlightTintStrength
+                val hw = (tNorm.pow(1.85f)) * profile.highlightTintStrength
                 r = r * (1f - hw) + hiR * hw
                 g = g * (1f - hw) + hiG * hw
                 b = b * (1f - hw) + hiB * hw
@@ -168,6 +181,22 @@ object FilmEffects {
                         r = (lum + (r - lum) * sat).toInt().coerceIn(0, 255)
                         g = (lum + (g - lum) * sat).toInt().coerceIn(0, 255)
                         b = (lum + (b - lum) * sat).toInt().coerceIn(0, 255)
+                    }
+                    if (profile.cinemaVision500T) {
+                        val pxLum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                        if (pxLum < 0.44f) {
+                            // Vision3 500T tungsten cool cyan-teal / Prussian blue shadow density
+                            val sw = ((0.44f - pxLum) / 0.44f).pow(1.35f)
+                            r = (r * (1f - 0.16f * sw)).toInt().coerceIn(0, 255)
+                            g = (g + 4f * sw).toInt().coerceIn(0, 255)
+                            b = (b + 14f * sw).toInt().coerceIn(0, 255)
+                        }
+                        if (r > g + 16 && r > b + 22) {
+                            // Preserve crisp cinema crimson-reds (signs, neon, practical accents)
+                            val dom = (r - max(g, b)) * 0.14f
+                            r = (r + dom).toInt().coerceIn(0, 255)
+                            g = (g - dom * 0.22f).toInt().coerceIn(0, 255)
+                        }
                     }
                     if (profile.yellowBoost != 1f && r > b && g > b) {
                         val boost = (profile.yellowBoost - 1f) * 0.45f
@@ -391,29 +420,9 @@ object FilmEffects {
         val h = out.height.toFloat()
         val rng = Random(seed)
 
-        // 1. Anamorphic horizontal blue flare streaks
-        if (profile.anamorphicFlare) {
-            val flarePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
-            }
-            val flareY1 = h * (0.28f + rng.nextFloat() * 0.18f)
-            val flareY2 = h * (0.55f + rng.nextFloat() * 0.2f)
-            listOf(flareY1, flareY2).forEachIndexed { idx, fy ->
-                val thickness = h * (if (idx == 0) 0.035f else 0.02f)
-                flarePaint.shader = LinearGradient(
-                    0f, fy, w, fy,
-                    intArrayOf(
-                        Color.TRANSPARENT,
-                        Color.argb(90, 40, 140, 255),
-                        Color.argb(150, 130, 210, 255),
-                        Color.argb(90, 40, 140, 255),
-                        Color.TRANSPARENT
-                    ),
-                    floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawRect(0f, fy - thickness, w, fy + thickness, flarePaint)
-            }
+        // 1. Subtle Kodak Vision3 500T warm tungsten highlight bloom / AHU halation
+        if (profile.halationBloom > 0f) {
+            applyCinemaHalationBloom(out, canvas, profile.halationBloom)
         }
 
         // 2. Randomized organic light leaks (Lomo / Instant / Disposable / Vintage)
@@ -447,7 +456,6 @@ object FilmEffects {
             val rad = max(w, h) * when (profile.vignetteShape) {
                 VignetteShape.STRONG_ROUND -> 0.68f
                 VignetteShape.SQUARE_BOX -> 0.64f
-                VignetteShape.ANAMORPHIC_OVAL -> 0.72f
                 else -> 0.80f
             }
             vigPaint.shader = RadialGradient(
@@ -496,6 +504,87 @@ object FilmEffects {
         }
 
         return out
+    }
+
+    /**
+     * Extracts bright specular highlights & streetlamps and composites a soft warm tungsten-amber
+     * cinema bloom (Kodak Vision3 500T AHU / subtle halation character).
+     */
+    private fun applyCinemaHalationBloom(
+        source: Bitmap,
+        targetCanvas: Canvas,
+        strength: Float
+    ) {
+        val targetW = (source.width / 8).coerceIn(72, 168)
+        val targetH = ((targetW.toFloat() / source.width) * source.height).toInt().coerceIn(72, 220)
+        val tiny = Bitmap.createScaledBitmap(source, targetW, targetH, true)
+        val px = IntArray(targetW * targetH)
+        tiny.getPixels(px, 0, targetW, 0, 0, targetW, targetH)
+        tiny.recycle()
+
+        for (i in px.indices) {
+            val c = px[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+            if (lum > 0.72f) {
+                val intensity = ((lum - 0.72f) / 0.28f).pow(1.4f).coerceIn(0f, 1f)
+                val outR = (255f * intensity).toInt().coerceIn(0, 255)
+                val outG = (168f * intensity).toInt().coerceIn(0, 255)
+                val outB = (92f * intensity).toInt().coerceIn(0, 255)
+                px[i] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
+            } else {
+                px[i] = (0xFF shl 24)
+            }
+        }
+
+        // Two separable 5-tap box blur passes at low resolution for creamy optical glow
+        val temp = IntArray(targetW * targetH)
+        repeat(2) {
+            // Horizontal pass
+            for (y in 0 until targetH) {
+                val row = y * targetW
+                for (x in 0 until targetW) {
+                    var sr = 0; var sg = 0; var sb = 0
+                    for (dx in -2..2) {
+                        val sx = (x + dx).coerceIn(0, targetW - 1)
+                        val c = px[row + sx]
+                        sr += (c shr 16) and 0xFF
+                        sg += (c shr 8) and 0xFF
+                        sb += c and 0xFF
+                    }
+                    temp[row + x] = (0xFF shl 24) or ((sr / 5) shl 16) or ((sg / 5) shl 8) or (sb / 5)
+                }
+            }
+            // Vertical pass
+            for (y in 0 until targetH) {
+                val row = y * targetW
+                for (x in 0 until targetW) {
+                    var sr = 0; var sg = 0; var sb = 0
+                    for (dy in -2..2) {
+                        val sy = (y + dy).coerceIn(0, targetH - 1)
+                        val c = temp[sy * targetW + x]
+                        sr += (c shr 16) and 0xFF
+                        sg += (c shr 8) and 0xFF
+                        sb += c and 0xFF
+                    }
+                    px[row + x] = (0xFF shl 24) or ((sr / 5) shl 16) or ((sg / 5) shl 8) or (sb / 5)
+                }
+            }
+        }
+
+        val bloomSmall = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        bloomSmall.setPixels(px, 0, targetW, 0, 0, targetW, targetH)
+        val bloomFull = Bitmap.createScaledBitmap(bloomSmall, source.width, source.height, true)
+        bloomSmall.recycle()
+
+        val bloomPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+            alpha = (strength * 255f).toInt().coerceIn(0, 220)
+        }
+        targetCanvas.drawBitmap(bloomFull, 0f, 0f, bloomPaint)
+        bloomFull.recycle()
     }
 
     /**
@@ -578,25 +667,6 @@ object FilmEffects {
                 out
             }
 
-            SpecialEdgeStyle.WATCH_CIRCLE_STAMP -> {
-                val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-                val canvas = Canvas(out)
-                // Vertical red date stamp on bottom-left (PRD: "11 28 19" style vertical red LED)
-                val stampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.rgb(225, 42, 32)
-                    textSize = min(w, h) * 0.036f
-                    typeface = Typeface.MONOSPACE
-                    isFakeBoldText = true
-                }
-                val dateStr = "11 28 '19"
-                canvas.save()
-                canvas.translate(w * 0.065f, h * 0.90f)
-                canvas.rotate(-90f)
-                canvas.drawText(dateStr, 0f, 0f, stampPaint)
-                canvas.restore()
-                out
-            }
-
             SpecialEdgeStyle.FR2_YELLOW_FRAME -> {
                 val padX = (w * 0.055f).toInt()
                 val padTop = (h * 0.055f).toInt()
@@ -645,32 +715,6 @@ object FilmEffects {
                     frameShadow
                 )
                 canvas.drawBitmap(bitmap, padSide.toFloat(), padTop.toFloat(), null)
-                out
-            }
-
-            SpecialEdgeStyle.MOON_HDC_RESEAU -> {
-                val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-                val canvas = Canvas(out)
-                val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(175, 235, 235, 235)
-                    strokeWidth = (w / 500f).coerceAtLeast(1.5f)
-                }
-                val arm = min(w, h) * 0.018f
-                val grid = listOf(0.25f, 0.5f, 0.75f)
-                for (gx in grid) {
-                    for (gy in grid) {
-                        val px = w * gx
-                        val py = h * gy
-                        canvas.drawLine(px - arm, py, px + arm, py, crossPaint)
-                        canvas.drawLine(px, py - arm, px, py + arm, crossPaint)
-                    }
-                }
-                val stampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(215, 245, 200, 60)
-                    textSize = min(w, h) * 0.026f
-                    typeface = Typeface.MONOSPACE
-                }
-                canvas.drawText("HDC-500EL/M  AS11-69", w * 0.05f, h * 0.95f, stampPaint)
                 out
             }
 

@@ -49,10 +49,10 @@ object FilmPipelineEngine {
 
         // 3. Optical pre-effects (fisheye / swirly bokeh / soft focus / portrait mode)
         val opticallyProcessed = when {
-            profile.fisheyeDistortion -> FilmEffects.applyCircularFisheye(cropped, circleOnly = true)
             spec.id == "ins-a" && controls.insALens.name == "FISHEYE" ->
                 FilmEffects.applyCircularFisheye(cropped, circleOnly = false)
             spec.supportsSwirlyLightbox -> FilmEffects.applySwirlyBokeh(cropped, aperture = 1.5f)
+            controls.swirlyBokehEnabled -> FilmEffects.applySwirlyBokeh(cropped, aperture = 1.8f)
             controls.portraitMode -> FilmEffects.applyRadialSoftness(cropped, amount = 0.72f, sharpCenterRadius = 0.34f)
             spec.id == "135-m6" && controls.is52mmLens ->
                 FilmEffects.applyRadialSoftness(cropped, amount = 0.45f, sharpCenterRadius = 0.38f)

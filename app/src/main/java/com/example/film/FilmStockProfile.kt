@@ -10,17 +10,14 @@ enum class VignetteShape {
     SOFT_ROUND,
     STRONG_ROUND,
     SQUARE_BOX,
-    ANAMORPHIC_OVAL,
     FLASH_FALLOFF
 }
 
 enum class SpecialEdgeStyle {
     NONE,
     WET_PLATE_TORN,
-    WATCH_CIRCLE_STAMP,
     FR2_YELLOW_FRAME,
     INSTANT_POLAROID_FRAME,
-    MOON_HDC_RESEAU,
     SUPER8_SPROCKET
 }
 
@@ -49,8 +46,8 @@ data class FilmStockProfile(
     val vignetteStrength: Float = 0.35f,
     val specialEdge: SpecialEdgeStyle = SpecialEdgeStyle.NONE,
     val softFocusAmount: Float = 0f,
-    val anamorphicFlare: Boolean = false,
-    val fisheyeDistortion: Boolean = false
+    val cinemaVision500T: Boolean = false,
+    val halationBloom: Float = 0f
 )
 
 object FilmStockProfiles {
@@ -73,19 +70,29 @@ object FilmStockProfiles {
             vignetteStrength = 0.55f
         )
 
+        // 120 M7 — Kodak Vision3 500T (5219) 120 Medium Format Cinema Negative
         FilmPresetId.MEDIUM_FORMAT_SOFT -> FilmStockProfile(
             presetId = id,
-            contrast = 1.06f,
-            saturation = 0.96f,
-            shadowLift = 0.03f,
-            highlightRolloff = 0.14f,
-            warmth = 0.05f,
-            grainAmount = 0.09f,
+            contrast = 1.18f,
+            saturation = 1.13f,
+            shadowLift = 0.025f,
+            highlightRolloff = 0.17f,
+            warmth = -0.03f,
+            tintMagentaGreen = -0.05f,
+            shadowTintColor = rgbInt(9, 48, 64),
+            shadowTintStrength = 0.42f,
+            highlightTintColor = rgbInt(255, 222, 168),
+            highlightTintStrength = 0.26f,
+            redBoost = 1.10f,
+            yellowBoost = 1.07f,
+            grainAmount = 0.14f,
             dustCount = 4,
             scratchCount = 1,
-            lightLeakChance = 0.08f,
+            lightLeakChance = 0.05f,
             vignetteShape = VignetteShape.SOFT_ROUND,
-            vignetteStrength = 0.22f
+            vignetteStrength = 0.28f,
+            cinemaVision500T = true,
+            halationBloom = 0.44f
         )
 
         FilmPresetId.MEDIUM_FORMAT_CLEAN -> FilmStockProfile(
@@ -139,22 +146,6 @@ object FilmStockProfiles {
             lightLeakChance = 0.20f,
             vignetteShape = VignetteShape.SQUARE_BOX,
             vignetteStrength = 0.52f
-        )
-
-        FilmPresetId.MOON_BW_HIGH_CONTRAST -> FilmStockProfile(
-            presetId = id,
-            isMonochrome = true,
-            contrast = 1.38f,
-            saturation = 0f,
-            shadowLift = 0.01f,
-            warmth = -0.04f,
-            grainAmount = 0.14f,
-            dustCount = 4,
-            scratchCount = 1,
-            lightLeakChance = 0f,
-            vignetteShape = VignetteShape.SOFT_ROUND,
-            vignetteStrength = 0.34f,
-            specialEdge = SpecialEdgeStyle.MOON_HDC_RESEAU
         )
 
         FilmPresetId.WET_PLATE_BW -> FilmStockProfile(
@@ -322,25 +313,6 @@ object FilmStockProfiles {
             vignetteStrength = 0.52f
         )
 
-        FilmPresetId.ANAMORPHIC_CINEMATIC -> FilmStockProfile(
-            presetId = id,
-            contrast = 1.18f,
-            saturation = 1.08f,
-            shadowLift = 0.05f,
-            warmth = -0.08f,
-            shadowTintColor = rgbInt(8, 52, 68),
-            shadowTintStrength = 0.25f,
-            highlightTintColor = rgbInt(255, 210, 155),
-            highlightTintStrength = 0.16f,
-            grainAmount = 0.16f,
-            dustCount = 5,
-            scratchCount = 1,
-            lightLeakChance = 0.12f,
-            vignetteShape = VignetteShape.ANAMORPHIC_OVAL,
-            vignetteStrength = 0.44f,
-            anamorphicFlare = true
-        )
-
         FilmPresetId.SWIRLY_BOKEH_50MM -> FilmStockProfile(
             presetId = id,
             contrast = 1.14f,
@@ -354,21 +326,6 @@ object FilmStockProfiles {
             lightLeakChance = 0.10f,
             vignetteShape = VignetteShape.SOFT_ROUND,
             vignetteStrength = 0.34f
-        )
-
-        FilmPresetId.WATCH_FISHEYE_NATURAL -> FilmStockProfile(
-            presetId = id,
-            contrast = 1.12f,
-            saturation = 1.05f,
-            warmth = 0.02f,
-            grainAmount = 0.16f,
-            dustCount = 5,
-            scratchCount = 1,
-            lightLeakChance = 0.12f,
-            vignetteShape = VignetteShape.STRONG_ROUND,
-            vignetteStrength = 0.40f,
-            specialEdge = SpecialEdgeStyle.WATCH_CIRCLE_STAMP,
-            fisheyeDistortion = true
         )
 
         FilmPresetId.FR2_DISPOSABLE_FLASH -> FilmStockProfile(

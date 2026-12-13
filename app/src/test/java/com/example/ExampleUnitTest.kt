@@ -14,11 +14,12 @@ import org.junit.Test
 class ExampleUnitTest {
 
     @Test
-    fun catalogHasExactly21CamerasAndNoProhibitedTerms() {
+    fun catalogHasExactly18CamerasAndNoProhibitedTerms() {
         val cameras = CameraCatalog.cameras
-        assertEquals(21, cameras.size)
+        assertEquals(18, cameras.size)
         assertEquals("wide-17", cameras.first().id)
         assertEquals("vid-8", cameras.last().id)
+        assertFalse(cameras.any { it.id in setOf("2-35", "watch", "moon") })
 
         val bannedFull = listOf("lunar rabbits", "store", "$1.99")
         cameras.forEach { cam ->
@@ -32,7 +33,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun all21FilmProfilesAreConfiguredWithExpectedCharacteristics() {
+    fun all18FilmProfilesAreConfiguredWithExpectedCharacteristics() {
         FilmPresetId.entries.forEach { preset ->
             val profile = FilmStockProfiles.get(preset)
             assertEquals(preset, profile.presetId)
@@ -43,13 +44,6 @@ class ExampleUnitTest {
         assertTrue(wetPlate.isMonochrome)
         assertTrue(wetPlate.orthoSkinBw)
         assertEquals(SpecialEdgeStyle.WET_PLATE_TORN, wetPlate.specialEdge)
-
-        val watch = FilmStockProfiles.get(FilmPresetId.WATCH_FISHEYE_NATURAL)
-        assertTrue(watch.fisheyeDistortion)
-        assertEquals(SpecialEdgeStyle.WATCH_CIRCLE_STAMP, watch.specialEdge)
-
-        val anamorphic = FilmStockProfiles.get(FilmPresetId.ANAMORPHIC_CINEMATIC)
-        assertTrue(anamorphic.anamorphicFlare)
 
         val wide17 = CameraCatalog.byId("wide-17")
         assertEquals(
@@ -63,5 +57,13 @@ class ExampleUnitTest {
 
         val swirly2 = CameraCatalog.byId("swirly-2")
         assertTrue(swirly2.supportsSwirlyLightbox)
+
+        val m7 = CameraCatalog.byId("120-m7")
+        val m7Profile = FilmStockProfiles.get(m7.filterPreset)
+        assertTrue(m7Profile.cinemaVision500T)
+        assertTrue(m7Profile.halationBloom > 0f)
+        assertTrue(m7Profile.shadowTintStrength > 0.3f)
+        assertEquals(listOf(AspectRatioOption.RATIO_6_7, AspectRatioOption.RATIO_7_6), m7.ratios)
+        assertTrue(com.example.model.CameraControlType.SWIRLY_BOKEH_TOGGLE in m7.controls)
     }
 }

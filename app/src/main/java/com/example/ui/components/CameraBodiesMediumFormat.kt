@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CameraControlState
 import com.example.model.CameraSpec
 import com.example.ui.theme.BrassGold
+import com.example.ui.theme.BrassGoldDark
 import com.example.ui.theme.BrushedSilver
 import com.example.ui.theme.BrushedSilverDark
 import com.example.ui.theme.BrushedSilverLight
@@ -195,7 +196,7 @@ fun M7Body(
                     color = Color(0xFF1F1E1B)
                 )
                 Text(
-                    text = "マミヤ 6×7 • MEDIUM FORMAT",
+                    text = "マミヤ 6×7 • VISION3 500T",
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 10.sp,
                     color = Color(0xFF4A4842)
@@ -211,28 +212,67 @@ fun M7Body(
             )
         }
 
-        // Leather middle wrap + square 6x7 lens barrel
+        // Leather middle wrap + square 6x7 lens barrel + Portrait/Landscape & Swirly Bokeh switches
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
             LeatherTextureBackground(LeatherBlack, Modifier.fillMaxSize())
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(18.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF151514))
-                    .border(3.dp, ChampagneSilver, RoundedCornerShape(16.dp))
-                    .padding(10.dp),
-                contentAlignment = Alignment.Center
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                viewfinder(Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF151514))
+                        .border(3.dp, ChampagneSilver, RoundedCornerShape(16.dp))
+                        .padding(10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    viewfinder(Modifier.fillMaxSize())
+                }
+
+                // Tactile optical toggles on leather grip: Portrait/Landscape + Helios Swirly Bokeh ON/OFF
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isLandscape = controls.selectedRatioIndex == 1
+                    CameraPhysicalButton(
+                        label = if (isLandscape) "LANDSCAPE 7:6" else "PORTRAIT 6:7",
+                        active = isLandscape,
+                        activeColor = Color(0xFF285060),
+                        onClick = {
+                            onUpdateControls {
+                                val nextIdx = if (it.selectedRatioIndex == 0) 1 else 0
+                                it.copy(selectedRatioIndex = nextIdx)
+                            }
+                        },
+                        modifier = Modifier.testTag("m7_orientation_btn")
+                    )
+
+                    CameraPhysicalButton(
+                        label = if (controls.swirlyBokehEnabled) "SWIRLY ON • f/2" else "SWIRLY OFF",
+                        active = controls.swirlyBokehEnabled,
+                        activeColor = BrassGoldDark,
+                        onClick = {
+                            onUpdateControls { it.copy(swirlyBokehEnabled = !it.swirlyBokehEnabled) }
+                        },
+                        modifier = Modifier.testTag("m7_swirly_btn")
+                    )
+                }
             }
         }
 
-        // Bottom champagne plate: Film advance lever + Shutter
+        // Bottom champagne plate: Film advance lever + mode readout + Shutter
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -244,6 +284,12 @@ fun M7Body(
                 label = "WIND (${controls.filmAdvanceCount})",
                 active = false,
                 onClick = { onUpdateControls { it.copy(filmAdvanceCount = it.filmAdvanceCount + 1) } }
+            )
+            Text(
+                text = if (controls.swirlyBokehEnabled) "HELIOS 44-2 • 500T" else "6×7 • VISION3 500T",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 10.sp,
+                color = Color(0xFF3E3C37)
             )
             RedCameraShutterButton(onClick = onShutter)
         }
@@ -525,64 +571,6 @@ fun HappinessBody(
                 viewfinder(Modifier.fillMaxSize())
             }
             RedCameraShutterButton(onClick = onShutter)
-        }
-    }
-}
-
-@Composable
-fun MoonBody(
-    onShutter: () -> Unit,
-    viewfinder: @Composable (Modifier) -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(BrushedSilverLight, BrushedSilver, BrushedSilverDark)))
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(18.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("MOON HDC", style = MaterialTheme.typography.titleLarge, color = Color(0xFF191918))
-                    Text("HASSELBLAD 500 EL/M • APOLLO", fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Color(0xFF3E3E3A))
-                }
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFF5B800))
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF161615))
-                    .border(4.dp, Color(0xFF555550), RoundedCornerShape(18.dp))
-                    .padding(10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                viewfinder(Modifier.fillMaxSize())
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("B/W HIGH CONTRAST • RESEAU", fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Color(0xFF282825))
-                RedCameraShutterButton(onClick = onShutter)
-            }
         }
     }
 }

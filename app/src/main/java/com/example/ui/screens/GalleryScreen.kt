@@ -271,7 +271,7 @@ fun GalleryScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Pick any of the 21 cameras and press the shutter to expose your first roll.",
+                            text = "Pick any of the 18 cameras and press the shutter to expose your first roll.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = DarkroomTextMuted,
                             textAlign = TextAlign.Center

@@ -61,7 +61,8 @@ class SettingsRepository(private val context: Context) {
         s.colorFlashGel.name,
         s.insALens.name,
         s.waistFinderOpen,
-        s.filmAdvanceCount
+        s.filmAdvanceCount,
+        s.swirlyBokehEnabled
     ).joinToString("|")
 
     private fun decode(cameraId: String, raw: String?): CameraControlState {
@@ -88,7 +89,8 @@ class SettingsRepository(private val context: Context) {
                 colorFlashGel = ColorFlashGel.valueOf(p[14]),
                 insALens = InsALensAttachment.valueOf(p[15]),
                 waistFinderOpen = p[16].toBoolean(),
-                filmAdvanceCount = p[17].toInt()
+                filmAdvanceCount = p[17].toInt(),
+                swirlyBokehEnabled = p.getOrNull(18)?.toBooleanStrictOrNull() ?: false
             )
         }.getOrDefault(CameraControlState(cameraId = cameraId))
     }

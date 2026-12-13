@@ -239,13 +239,17 @@ fun AnalogViewfinderBox(
     }
 
     val ratioOption = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }
-    val effectiveAspect = when {
+    val rawEffectiveAspect = when {
         isCircularFisheye -> 1f
         spec.id == "135-zoom" && controls.panoramaEnabled -> AspectRatioOption.RATIO_PANO.ratio
         spec.id == "pen" -> 0.72f
         spec.id == "1234" -> 0.78f
         else -> ratioOption.ratio
     }
+    val effectiveAspect by animateFloatAsState(
+        targetValue = rawEffectiveAspect,
+        label = "viewfinder_aspect"
+    )
 
     val shape = if (isCircularFisheye) CircleShape else RoundedCornerShape(8.dp)
 
@@ -323,15 +327,23 @@ fun AnalogViewfinderBox(
 
             // Real-time film color & vignette overlay inside viewfinder
             Canvas(modifier = Modifier.fillMaxSize()) {
-                // Subtle monochrome / warmth / cool film cast preview overlay
-                val tintColor = when {
-                    profile.isMonochrome -> Color(0x66181818)
-                    profile.warmth > 0.1f -> Color(0x22FF9E40)
-                    profile.warmth < -0.05f -> Color(0x2238B6CC)
-                    else -> Color.Transparent
-                }
-                if (tintColor != Color.Transparent) {
-                    drawRect(tintColor)
+                // Subtle monochrome / Vision3 500T / warmth / cool film cast preview overlay
+                if (profile.cinemaVision500T) {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0x18FFE0A8), Color(0x1F0C4B5E))
+                        )
+                    )
+                } else {
+                    val tintColor = when {
+                        profile.isMonochrome -> Color(0x66181818)
+                        profile.warmth > 0.1f -> Color(0x22FF9E40)
+                        profile.warmth < -0.05f -> Color(0x2238B6CC)
+                        else -> Color.Transparent
+                    }
+                    if (tintColor != Color.Transparent) {
+                        drawRect(tintColor)
+                    }
                 }
 
                 // Vignette overlay in viewfinder
@@ -370,19 +382,6 @@ fun AnalogViewfinderBox(
                     drawLine(Color.Black, Offset(size.width - corner, size.height), Offset(size.width, size.height - corner), 4f)
                 }
 
-                // MOON HDC Fiducial Reseau Crosses
-                if (spec.id == "moon") {
-                    val arm = 12f
-                    listOf(0.25f, 0.5f, 0.75f).forEach { gx ->
-                        listOf(0.25f, 0.5f, 0.75f).forEach { gy ->
-                            val px = size.width * gx
-                            val py = size.height * gy
-                            drawLine(Color.White.copy(0.65f), Offset(px - arm, py), Offset(px + arm, py), 1.5f)
-                            drawLine(Color.White.copy(0.65f), Offset(px, py - arm), Offset(px, py + arm), 1.5f)
-                        }
-                    }
-                }
-
                 // 135 TC Optical Rangefinder brightlines
                 if (isOpticalRangefinder) {
                     val pad = size.minDimension * 0.14f
@@ -400,13 +399,21 @@ fun AnalogViewfinderBox(
                     )
                 }
 
-                // 2.35 Anamorphic subtle blue streak guide
-                if (spec.id == "2-35") {
-                    drawLine(
-                        Color(0x4442A5F5),
-                        Offset(0f, size.height * 0.5f),
-                        Offset(size.width, size.height * 0.5f),
-                        strokeWidth = 2f
+                // Helios 44-2 / Petzval Swirly Bokeh center sweet-spot ring indicator
+                if (controls.swirlyBokehEnabled) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val sweetRadius = size.minDimension * 0.28f
+                    drawCircle(
+                        color = Color(0x88E0B85A),
+                        radius = sweetRadius,
+                        center = center,
+                        style = Stroke(width = 1.6f)
+                    )
+                    drawCircle(
+                        color = Color(0x36E0B85A),
+                        radius = size.minDimension * 0.42f,
+                        center = center,
+                        style = Stroke(width = 1.2f)
                     )
                 }
             }
