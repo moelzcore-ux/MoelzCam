@@ -719,22 +719,12 @@ object FilmEffects {
             }
 
             SpecialEdgeStyle.SUPER8_SPROCKET -> {
-                val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-                val canvas = Canvas(out)
-                val stripW = w * 0.085f
-                val blackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(10, 10, 10) }
-                canvas.drawRect(0f, 0f, stripW, h.toFloat(), blackPaint)
-
-                // Super 8 sprocket hole centered vertically on left strip
-                val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(238, 236, 228) }
-                val holeRect = RectF(
-                    stripW * 0.22f,
-                    h * 0.42f,
-                    stripW * 0.78f,
-                    h * 0.58f
+                applySuper8FilmStripFrame(
+                    current = bitmap,
+                    prevFrame = null,
+                    nextFrame = null,
+                    seed = seed
                 )
-                canvas.drawRoundRect(holeRect, stripW * 0.14f, stripW * 0.14f, holePaint)
-                out
             }
 
             SpecialEdgeStyle.NONE -> {
@@ -766,5 +756,135 @@ object FilmEffects {
                 }
             }
         }
+    }
+
+    /**
+     * Renders the authentic Super 8 telecine film strip matching the reference video:
+     * warm dusty dark-sepia film base, left rounded black sprocket hole with pale amber rim,
+     * rounded 4:3 active gate window, subtle gate weave, and peeking adjacent prev/next frames.
+     */
+    fun applySuper8FilmStripFrame(
+        current: Bitmap,
+        prevFrame: Bitmap?,
+        nextFrame: Bitmap?,
+        seed: Long
+    ): Bitmap {
+        val w = current.width
+        val h = current.height
+        val wf = w.toFloat()
+        val hf = h.toFloat()
+        val rng = Random(seed + 413L)
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+
+        // Warm dusty dark sepia-charcoal emulsion film base
+        canvas.drawColor(Color.rgb(29, 21, 17))
+
+        val stripW = wf * 0.155f
+        val weaveX = (rng.nextFloat() - 0.5f) * wf * 0.005f
+        val weaveY = (rng.nextFloat() - 0.5f) * hf * 0.008f
+
+        val frameLeft = stripW + wf * 0.010f + weaveX
+        val frameRight = wf - wf * 0.016f + weaveX
+        val mainTop = hf * 0.102f + weaveY
+        val mainBot = hf * 0.898f + weaveY
+        val barGap = hf * 0.038f
+        val cornerR = min(wf, hf) * 0.044f
+
+        val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        // 1. Top peeking previous frame (bottom portion of prev frame)
+        val topPeekBottom = (mainTop - barGap).coerceAtLeast(4f)
+        val topPeekRect = RectF(frameLeft, -cornerR, frameRight, topPeekBottom)
+        val topPath = Path().apply {
+            addRoundRect(topPeekRect, cornerR, cornerR, Path.Direction.CW)
+        }
+        canvas.save()
+        canvas.clipPath(topPath)
+        val topSrc = prevFrame ?: current
+        val topDest = RectF(
+            frameLeft,
+            topPeekBottom - (mainBot - mainTop),
+            frameRight,
+            topPeekBottom
+        )
+        canvas.drawBitmap(topSrc, null, topDest, drawPaint)
+        canvas.restore()
+
+        // 2. Center active Super 8 frame window with rounded gate corners
+        val mainRect = RectF(frameLeft, mainTop, frameRight, mainBot)
+        val mainPath = Path().apply {
+            addRoundRect(mainRect, cornerR, cornerR, Path.Direction.CW)
+        }
+        canvas.save()
+        canvas.clipPath(mainPath)
+        canvas.drawBitmap(current, null, mainRect, drawPaint)
+        canvas.restore()
+
+        // 3. Bottom peeking next frame (top portion of next frame)
+        val botPeekTop = (mainBot + barGap).coerceAtMost(hf - 4f)
+        val botPeekRect = RectF(frameLeft, botPeekTop, frameRight, hf + cornerR)
+        val botPath = Path().apply {
+            addRoundRect(botPeekRect, cornerR, cornerR, Path.Direction.CW)
+        }
+        canvas.save()
+        canvas.clipPath(botPath)
+        val botSrc = nextFrame ?: current
+        val botDest = RectF(
+            frameLeft,
+            botPeekTop,
+            frameRight,
+            botPeekTop + (mainBot - mainTop)
+        )
+        canvas.drawBitmap(botSrc, null, botDest, drawPaint)
+        canvas.restore()
+
+        // 4. Left Super 8 sprocket perforation hole (pitch black center + pale warm cream rim)
+        val holeRect = RectF(
+            stripW * 0.21f + weaveX * 0.4f,
+            hf * 0.39f + weaveY * 0.6f,
+            stripW * 0.79f + weaveX * 0.4f,
+            hf * 0.61f + weaveY * 0.6f
+        )
+        val holeCorner = stripW * 0.16f
+        val holeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(6, 5, 4)
+        }
+        canvas.drawRoundRect(holeRect, holeCorner, holeCorner, holeFillPaint)
+
+        val holeRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (wf * 0.0042f).coerceAtLeast(1.5f)
+            color = Color.rgb(174, 144, 106)
+        }
+        canvas.drawRoundRect(holeRect, holeCorner, holeCorner, holeRimPaint)
+
+        // 5. Analog emulsion grain, dust specks & faint amber edge warmth on the film borders
+        val borderGrainPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        repeat(90) {
+            val gx = rng.nextFloat() * stripW * 1.05f
+            val gy = rng.nextFloat() * hf
+            val gr = (0.7f + rng.nextFloat() * 1.4f) * (wf / 600f).coerceAtLeast(0.7f)
+            borderGrainPaint.color = if (rng.nextFloat() < 0.65f) {
+                Color.argb(45 + rng.nextInt(55), 210, 175, 138)
+            } else {
+                Color.argb(55 + rng.nextInt(50), 12, 9, 7)
+            }
+            canvas.drawCircle(gx, gy, gr, borderGrainPaint)
+        }
+        repeat(35) {
+            val dx = frameLeft + rng.nextFloat() * (frameRight - frameLeft)
+            val dy = if (rng.nextBoolean()) {
+                topPeekBottom + rng.nextFloat() * (mainTop - topPeekBottom)
+            } else {
+                mainBot + rng.nextFloat() * (botPeekTop - mainBot)
+            }
+            val dr = (0.7f + rng.nextFloat() * 1.3f) * (wf / 600f).coerceAtLeast(0.7f)
+            borderGrainPaint.color = Color.argb(65, 222, 195, 160)
+            canvas.drawCircle(dx, dy, dr, borderGrainPaint)
+        }
+
+        return out
     }
 }

@@ -214,25 +214,38 @@ object FilmPipelineEngine {
     }
 
     /**
-     * Processes one Super 8 frame for VID 8 with subtle gate flicker and moving grain.
+     * Grades one Super 8 frame for VID 8 (4:3, warm Super 8 stock, gate flicker, moving grain & overlays)
+     * without borders so adjacent frames can be composited into the 3-frame Super 8 strip.
      */
-    fun processSuper8Frame(rawFrame: Bitmap, zoomFactor: Float, frameIndex: Int): Bitmap {
+    fun processSuper8GradedFrame(rawFrame: Bitmap, frameIndex: Int): Bitmap {
         val spec = com.example.model.CameraCatalog.byId("vid-8")
+        val profile = FilmStockProfiles.get(spec.filterPreset)
         val rng = Random(frameIndex * 997L + 13L)
-        val flickerEv = (rng.nextFloat() - 0.5f) * 0.25f
-        val controls = CameraControlState(
-            cameraId = "vid-8",
+        val flickerEv = (rng.nextFloat() - 0.5f) * 0.22f
+        val cropped = cropToAspectAndScale(rawFrame, AspectRatioOption.RATIO_4_3.ratio, 480)
+        val seed = frameIndex * 313L + System.nanoTime()
+        val graded = FilmEffects.applyCurvesAndGrain(
+            src = cropped,
+            profile = profile,
             evStep = flickerEv,
-            zoomFactor = zoomFactor
+            flashStrength = 0f,
+            colorFlashGel = ColorFlashGel.NONE,
+            seed = seed
         )
-        return processSingleFrame(
-            rawBitmap = rawFrame,
-            spec = spec,
-            controls = controls,
-            seed = frameIndex * 313L + System.nanoTime(),
-            maxDimension = 540
-        )
+        return FilmEffects.applyOpticalOverlays(graded, profile, seed)
     }
+
+    fun composeSuper8StripFrame(
+        currentGraded: Bitmap,
+        prevGraded: Bitmap?,
+        nextGraded: Bitmap?,
+        frameIndex: Int
+    ): Bitmap = FilmEffects.applySuper8FilmStripFrame(
+        current = currentGraded,
+        prevFrame = prevGraded,
+        nextFrame = nextGraded,
+        seed = frameIndex * 733L + 19L
+    )
 
     private fun cropZoom(src: Bitmap, zoomFactor: Float): Bitmap {
         if (zoomFactor <= 1.02f) return src

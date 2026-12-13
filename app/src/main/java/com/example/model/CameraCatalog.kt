@@ -261,7 +261,7 @@ object CameraCatalog {
             formatLabel = "Super 8 Video",
             lensLabel = "T / W Power Zoom",
             filmLabel = "Super 8 Warm Grain",
-            description = "Classic black leather Super 8 cine camera with T/W zoom slider, SELFIE switch, 10s max clip recording, moving grain, flicker, and sprocket edge.",
+            description = "Classic black leather Super 8 cine camera with vertical T/W zoom slider, 18/24 fps switch, SELFIE toggle, 15s max clip recording, moving grain, gate weave, and Super 8 sprocket strip.",
             categories = setOf(CameraCategory.VIDEO),
             ratios = listOf(AspectRatioOption.RATIO_4_3),
             controls = listOf(CameraControlType.ZOOM_TW_VIDEO, CameraControlType.SELFIE_SWITCH, CameraControlType.VIDEO_RECORD),

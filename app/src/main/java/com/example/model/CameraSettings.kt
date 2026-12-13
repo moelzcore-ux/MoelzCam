@@ -36,7 +36,8 @@ data class CameraControlState(
     val insALens: InsALensAttachment = InsALensAttachment.WIDE,
     val waistFinderOpen: Boolean = false,
     val filmAdvanceCount: Int = 0,
-    val swirlyBokehEnabled: Boolean = false
+    val swirlyBokehEnabled: Boolean = false,
+    val super8Fps: Int = 18 // 18 or 24 fps for VID 8
 ) {
     companion object {
         val ZOOM_CAPTIONS = listOf("", "HELLO", "MEMORIES", "TOKYO", "LOVE", "VACATION")

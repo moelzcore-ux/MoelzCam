@@ -54,6 +54,8 @@ class ExampleUnitTest {
         val vid8 = CameraCatalog.byId("vid-8")
         assertTrue(vid8.isVideoCamera)
         assertTrue(CameraCategory.VIDEO in vid8.categories)
+        assertTrue(vid8.description.contains("15s"))
+        assertEquals(18, com.example.model.CameraControlState("vid-8").super8Fps)
 
         val swirly2 = CameraCatalog.byId("swirly-2")
         assertTrue(swirly2.supportsSwirlyLightbox)

@@ -25,8 +25,11 @@ import com.example.model.CameraSpec
 import com.example.model.CapturedPhoto
 import com.example.model.ColorFlashGel
 import com.example.model.InsALensAttachment
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,9 +38,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 
@@ -114,7 +117,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
 
     private var bufferedRawFrames = mutableListOf<Bitmap>()
     private var bufferedCameraId: String? = null
-    private var super8Frames = mutableListOf<Bitmap>()
+    private var super8Frames = mutableListOf<Deferred<ByteArray>>()
     private var developingLoopJob: Job? = null
 
     init {
@@ -304,8 +307,15 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
 
     fun appendSuper8RawFrame(frame: Bitmap) {
         if (_super8RecordingSeconds.value == null) return
-        if (super8Frames.size >= 60) return // max ~10s at ~6fps capture cadence
-        super8Frames.add(frame)
+        if (super8Frames.size >= 380) return // max ~15s at up to 24 fps
+        val job = viewModelScope.async(Dispatchers.Default) {
+            val scaled = FilmPipelineEngine.cropToAspectAndScale(frame, 4f / 3f, 480)
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+            if (scaled !== frame) scaled.recycle()
+            baos.toByteArray()
+        }
+        super8Frames.add(job)
     }
 
     fun updateSuper8Elapsed(seconds: Float) {
@@ -313,29 +323,66 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun finishSuper8Recording() {
-        val frames = super8Frames.toList()
+        val pendingFrames = super8Frames.toList()
         super8Frames.clear()
         _super8RecordingSeconds.value = null
-        if (frames.isEmpty()) return
+        if (pendingFrames.isEmpty()) return
 
         val spec = CameraCatalog.byId("vid-8")
         val controls = controlsByCamera.value["vid-8"] ?: CameraControlState("vid-8")
+        val fps = if (controls.super8Fps == 24) 24 else 18
         viewModelScope.launch {
             _isProcessingShot.value = true
             try {
                 val id = UUID.randomUUID().toString()
                 val now = System.currentTimeMillis()
                 val savedPaths = withContext(Dispatchers.Default) {
-                    frames.mapIndexed { idx, raw ->
-                        val processed = FilmPipelineEngine.processSuper8Frame(raw, controls.zoomFactor, idx)
-                        val file = MediaStoreExporter.saveBitmapToAppStorage(
-                            getApplication(),
-                            processed,
-                            "vid8_${id}_$idx.jpg"
-                        )
-                        file.absolutePath
+                    val compressed = pendingFrames.awaitAll()
+                    val gradedAt: (Int) -> Bitmap? = { idx ->
+                        if (idx in compressed.indices) {
+                            val bytes = compressed[idx]
+                            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            raw?.let {
+                                val graded = FilmPipelineEngine.processSuper8GradedFrame(it, idx)
+                                it.recycle()
+                                graded
+                            }
+                        } else null
                     }
+
+                    val paths = ArrayList<String>(compressed.size)
+                    var prevGraded: Bitmap? = null
+                    var currGraded: Bitmap? = gradedAt(0)
+                    var nextGraded: Bitmap? = gradedAt(1)
+
+                    for (idx in compressed.indices) {
+                        val curr = currGraded
+                        if (curr != null) {
+                            val composed = FilmPipelineEngine.composeSuper8StripFrame(
+                                currentGraded = curr,
+                                prevGraded = prevGraded,
+                                nextGraded = nextGraded,
+                                frameIndex = idx
+                            )
+                            val file = MediaStoreExporter.saveBitmapToAppStorage(
+                                getApplication(),
+                                composed,
+                                "vid8_${id}_$idx.jpg"
+                            )
+                            composed.recycle()
+                            paths.add(file.absolutePath)
+                        }
+                        prevGraded?.recycle()
+                        prevGraded = currGraded
+                        currGraded = nextGraded
+                        nextGraded = gradedAt(idx + 2)
+                    }
+                    prevGraded?.recycle()
+                    currGraded?.recycle()
+                    nextGraded?.recycle()
+                    paths
                 }
+                if (savedPaths.isEmpty()) return@launch
                 val photo = CapturedPhoto(
                     id = id,
                     cameraId = spec.id,
@@ -348,10 +395,10 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                     isVideo = true,
                     videoFramePaths = savedPaths,
                     supportsLightbox = false,
-                    ratioLabel = "SUPER 8"
+                    ratioLabel = "SUPER 8 • $fps FPS"
                 )
                 photoDao.upsert(PhotoEntity.fromDomain(photo))
-                _toastMessage.value = "VID 8 reel developing (${savedPaths.size} frames)"
+                _toastMessage.value = "VID 8 reel developing (${savedPaths.size} frames @ $fps fps)"
             } finally {
                 _isProcessingShot.value = false
             }

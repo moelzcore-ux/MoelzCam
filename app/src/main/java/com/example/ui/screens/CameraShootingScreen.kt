@@ -121,19 +121,27 @@ fun CameraShootingScreen(
         }
     }
 
-    // Super 8 10s recording ticker
+    // Super 8 15s recording ticker at selected 18 or 24 fps
     LaunchedEffect(super8RecordingSeconds != null) {
         if (super8RecordingSeconds != null) {
+            val fps = if (controls.super8Fps == 24) 24 else 18
+            val framePeriodMs = 1000L / fps
             val start = System.currentTimeMillis()
+            var nextFrameAt = start
             while (true) {
-                val elapsed = (System.currentTimeMillis() - start) / 1000f
-                if (elapsed >= 10.0f) {
+                val now = System.currentTimeMillis()
+                val elapsed = (now - start) / 1000f
+                if (elapsed >= 15.0f) {
                     onFinishSuper8()
                     break
                 }
                 onUpdateSuper8Elapsed(elapsed)
-                captureBridge?.grabFrame()?.let(onAppendSuper8Frame)
-                delay(175L)
+                if (now >= nextFrameAt) {
+                    captureBridge?.grabFrame()?.let(onAppendSuper8Frame)
+                    nextFrameAt += framePeriodMs
+                    if (nextFrameAt < now) nextFrameAt = now + framePeriodMs
+                }
+                delay(18L)
             }
         }
     }

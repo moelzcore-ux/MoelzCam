@@ -62,7 +62,8 @@ class SettingsRepository(private val context: Context) {
         s.insALens.name,
         s.waistFinderOpen,
         s.filmAdvanceCount,
-        s.swirlyBokehEnabled
+        s.swirlyBokehEnabled,
+        s.super8Fps
     ).joinToString("|")
 
     private fun decode(cameraId: String, raw: String?): CameraControlState {
@@ -90,7 +91,8 @@ class SettingsRepository(private val context: Context) {
                 insALens = InsALensAttachment.valueOf(p[15]),
                 waistFinderOpen = p[16].toBoolean(),
                 filmAdvanceCount = p[17].toInt(),
-                swirlyBokehEnabled = p.getOrNull(18)?.toBooleanStrictOrNull() ?: false
+                swirlyBokehEnabled = p.getOrNull(18)?.toBooleanStrictOrNull() ?: false,
+                super8Fps = p.getOrNull(19)?.toIntOrNull()?.let { if (it == 24) 24 else 18 } ?: 18
             )
         }.getOrDefault(CameraControlState(cameraId = cameraId))
     }

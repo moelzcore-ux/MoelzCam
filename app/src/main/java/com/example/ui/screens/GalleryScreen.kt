@@ -466,12 +466,15 @@ private fun PhotoDetailOverlay(
 ) {
     BackHandler { onDismiss() }
 
-    // Super 8 reel playback ticker if video
+    // Super 8 reel playback ticker at recorded 18 fps or 24 fps
     var frameIdx by remember(photo.id) { mutableIntStateOf(0) }
-    LaunchedEffect(photo.isVideo, photo.videoFramePaths, photo.isDeveloping) {
+    val super8FrameDelayMs = remember(photo.ratioLabel) {
+        if (photo.ratioLabel.contains("24")) 42L else 56L
+    }
+    LaunchedEffect(photo.isVideo, photo.videoFramePaths, photo.isDeveloping, super8FrameDelayMs) {
         if (photo.isVideo && photo.videoFramePaths.size > 1 && !photo.isDeveloping) {
             while (true) {
-                delay(90L) // ~11-12 fps analog Super 8 cadence
+                delay(super8FrameDelayMs)
                 frameIdx = (frameIdx + 1) % photo.videoFramePaths.size
             }
         }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,8 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -38,10 +38,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -500,6 +504,7 @@ fun Vid8Super8Body(
     viewfinder: @Composable (Modifier) -> Unit
 ) {
     val isRecording = recordingSeconds != null
+    val activeFps = if (controls.super8Fps == 24) 24 else 18
     Box(modifier = Modifier.fillMaxSize()) {
         LeatherTextureBackground(LeatherBlack, Modifier.fillMaxSize())
         Column(
@@ -513,13 +518,31 @@ fun Vid8Super8Body(
             ) {
                 Column {
                     Text("NOMO VID 8", style = MaterialTheme.typography.titleLarge, color = Color.White)
-                    Text("SUPER 8 • MAX 10s", fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = AccentAmber)
+                    Text("SUPER 8 • MAX 15s • $activeFps FPS", fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = AccentAmber)
                 }
-                CameraPhysicalButton(
-                    label = if (controls.isSelfieFrontCamera) "SELFIE ON" else "SELFIE",
-                    active = controls.isSelfieFrontCamera,
-                    onClick = { onUpdateControls { it.copy(isSelfieFrontCamera = !it.isSelfieFrontCamera) } }
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CameraPhysicalButton(
+                        label = "${activeFps}FPS",
+                        active = activeFps == 24,
+                        activeColor = BrassGoldDark,
+                        onClick = {
+                            if (!isRecording) {
+                                onUpdateControls {
+                                    it.copy(super8Fps = if (it.super8Fps == 24) 18 else 24)
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("vid8_fps_toggle_btn")
+                    )
+                    CameraPhysicalButton(
+                        label = if (controls.isSelfieFrontCamera) "SELFIE ON" else "SELFIE",
+                        active = controls.isSelfieFrontCamera,
+                        onClick = { onUpdateControls { it.copy(isSelfieFrontCamera = !it.isSelfieFrontCamera) } }
+                    )
+                }
             }
 
             Row(
@@ -530,23 +553,16 @@ fun Vid8Super8Body(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // T / W Zoom control on left (PRD 8E.2)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(48.dp)
-                ) {
-                    Text("T", fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                    Slider(
-                        value = controls.zoomFactor,
-                        onValueChange = { z -> onUpdateControls { it.copy(zoomFactor = z) } },
-                        valueRange = 1.0f..2.5f,
-                        colors = SliderDefaults.colors(thumbColor = AccentAmber, activeTrackColor = AccentAmber),
-                        modifier = Modifier.width(48.dp)
-                    )
-                    Text("W", fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                }
+                // True vertical T / W Power Zoom slider on the left side
+                VerticalZoomSlider(
+                    zoomFactor = controls.zoomFactor,
+                    onZoomChange = { z -> onUpdateControls { it.copy(zoomFactor = z) } },
+                    modifier = Modifier
+                        .width(52.dp)
+                        .fillMaxHeight()
+                )
 
-                // Super 8 lens + DEVELOPING / hourglass badge
+                // Super 8 lens + gate preview + REC timer badge
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -574,7 +590,11 @@ fun Vid8Super8Body(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = if (isRecording) "REC ${String.format("%.1fs", recordingSeconds)}" else "18 FPS",
+                                text = if (isRecording) {
+                                    "REC ${String.format("%.1fs", recordingSeconds)} / 15s"
+                                } else {
+                                    "$activeFps FPS"
+                                },
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
                                 color = Color.White
@@ -584,18 +604,40 @@ fun Vid8Super8Body(
                 }
             }
 
-            // Record button (NOT photo shutter per PRD Section 6!)
+            // Record button + 18/24 FPS & 15s status
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (isRecording) "RECORDING SUPER 8..." else "TAP REC (MAX 10s)",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.sp,
-                    color = if (isRecording) ShutterRed else Color(0xFFA09E97)
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (isRecording) "RECORDING SUPER 8 ($activeFps FPS)..." else "TAP REC (MAX 15s)",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        color = if (isRecording) ShutterRed else Color(0xFFA09E97)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CameraPhysicalButton(
+                            label = "18 FPS",
+                            active = activeFps == 18,
+                            activeColor = Color(0xFF383631),
+                            onClick = {
+                                if (!isRecording) onUpdateControls { it.copy(super8Fps = 18) }
+                            },
+                            modifier = Modifier.testTag("vid8_fps_18_btn")
+                        )
+                        CameraPhysicalButton(
+                            label = "24 FPS",
+                            active = activeFps == 24,
+                            activeColor = Color(0xFF383631),
+                            onClick = {
+                                if (!isRecording) onUpdateControls { it.copy(super8Fps = 24) }
+                            },
+                            modifier = Modifier.testTag("vid8_fps_24_btn")
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .size(68.dp)
@@ -616,5 +658,123 @@ fun Vid8Super8Body(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VerticalZoomSlider(
+    zoomFactor: Float,
+    onZoomChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val minZoom = 1.0f
+    val maxZoom = 2.5f
+    val fraction = ((zoomFactor - minZoom) / (maxZoom - minZoom)).coerceIn(0f, 1f)
+    var trackHeightPx by remember { mutableIntStateOf(1) }
+
+    fun updateFromY(y: Float) {
+        val h = trackHeightPx.coerceAtLeast(1).toFloat()
+        val f = (1f - (y / h)).coerceIn(0f, 1f)
+        onZoomChange((minZoom + f * (maxZoom - minZoom)).coerceIn(minZoom, maxZoom))
+    }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF191917))
+            .border(1.5.dp, Color(0xFF3B3B36), RoundedCornerShape(14.dp))
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "T",
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 12.sp,
+            color = AccentAmber,
+            fontWeight = FontWeight.Bold
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .onSizeChanged { trackHeightPx = it.height }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset -> updateFromY(offset.y) }
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures { change, _ ->
+                        change.consume()
+                        updateFromY(change.position.y)
+                    }
+                }
+                .testTag("vid8_zoom_slider"),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val topPad = 10f
+                val botPad = size.height - 10f
+                val usableH = (botPad - topPad).coerceAtLeast(1f)
+                val thumbY = botPad - fraction * usableH
+
+                // Millimeter tick marks along right side of track
+                for (i in 0..8) {
+                    val ty = topPad + usableH * (i / 8f)
+                    val tickW = if (i % 2 == 0) 9f else 5f
+                    drawLine(
+                        color = Color(0xFF6B6960),
+                        start = Offset(cx + 9f, ty),
+                        end = Offset(cx + 9f + tickW, ty),
+                        strokeWidth = 1.6f
+                    )
+                }
+
+                // Track background
+                drawRoundRect(
+                    color = Color(0xFF2E2E2B),
+                    topLeft = Offset(cx - 3.5f, topPad),
+                    size = Size(7f, usableH),
+                    cornerRadius = CornerRadius(4f, 4f)
+                )
+
+                // Active amber fill from bottom (W) up to thumb
+                drawRoundRect(
+                    color = AccentAmber,
+                    topLeft = Offset(cx - 3.5f, thumbY),
+                    size = Size(7f, (botPad - thumbY).coerceAtLeast(0f)),
+                    cornerRadius = CornerRadius(4f, 4f)
+                )
+
+                // Tactile metallic Super 8 zoom thumb knob
+                val knobW = 28f
+                val knobH = 18f
+                drawRoundRect(
+                    brush = Brush.verticalGradient(listOf(BrushedSilverLight, BrushedSilverDark)),
+                    topLeft = Offset(cx - knobW / 2f, thumbY - knobH / 2f),
+                    size = Size(knobW, knobH),
+                    cornerRadius = CornerRadius(5f, 5f)
+                )
+                drawLine(
+                    color = Color(0xFF1F1E1B),
+                    start = Offset(cx - knobW * 0.3f, thumbY),
+                    end = Offset(cx + knobW * 0.3f, thumbY),
+                    strokeWidth = 2.2f
+                )
+            }
+        }
+        Text(
+            text = "${String.format("%.1f", zoomFactor)}x",
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 9.sp,
+            color = Color(0xFFB5B3AC)
+        )
+        Text(
+            text = "W",
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 12.sp,
+            color = Color.White,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
