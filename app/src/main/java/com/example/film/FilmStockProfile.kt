@@ -1,5 +1,6 @@
 package com.example.film
 
+import com.example.model.CameraSpec
 import com.example.model.FilmPresetId
 
 private fun rgbInt(r: Int, g: Int, b: Int): Int =
@@ -18,7 +19,8 @@ enum class SpecialEdgeStyle {
     WET_PLATE_TORN,
     FR2_YELLOW_FRAME,
     INSTANT_POLAROID_FRAME,
-    SUPER8_SPROCKET
+    SUPER8_SPROCKET,
+    THIN_SCAN_BORDER
 }
 
 data class FilmStockProfile(
@@ -47,7 +49,16 @@ data class FilmStockProfile(
     val specialEdge: SpecialEdgeStyle = SpecialEdgeStyle.NONE,
     val softFocusAmount: Float = 0f,
     val cinemaVision500T: Boolean = false,
-    val halationBloom: Float = 0f
+    val halationBloom: Float = 0f,
+    val sun400DaylightNegative: Boolean = false,
+    val edgeSoftnessAmount: Float = 0f
+)
+
+data class FilmRollSpec(
+    val id: String,
+    val name: String,
+    val shortLabel: String,
+    val profile: FilmStockProfile
 )
 
 object FilmStockProfiles {
@@ -364,5 +375,70 @@ object FilmStockProfiles {
             vignetteStrength = 0.46f,
             specialEdge = SpecialEdgeStyle.SUPER8_SPROCKET
         )
+    }
+
+    /**
+     * Sun 400 (CN 400) — Classic 35mm daylight color negative:
+     * punchy azure-cyan skies, deep cool-olive foliage, creamy warm highlights with subtle bloom,
+     * natural deep shadow toe curve, organic fine-medium grain, gentle wide-angle edge softness & vignette.
+     */
+    fun sun400(): FilmStockProfile = FilmStockProfile(
+        presetId = FilmPresetId.XPRO_SLIDE_VIBRANT,
+        contrast = 1.18f,
+        saturation = 1.14f,
+        shadowLift = 0.015f,
+        highlightRolloff = 0.15f,
+        warmth = 0.04f,
+        tintMagentaGreen = -0.02f,
+        shadowTintColor = rgbInt(14, 24, 28),
+        shadowTintStrength = 0.16f,
+        highlightTintColor = rgbInt(255, 232, 192),
+        highlightTintStrength = 0.18f,
+        redBoost = 1.03f,
+        yellowBoost = 1.04f,
+        grainAmount = 0.16f,
+        grainCoarse = false,
+        dustCount = 4,
+        scratchCount = 1,
+        lightLeakChance = 0.08f,
+        vignetteShape = VignetteShape.SOFT_ROUND,
+        vignetteStrength = 0.38f,
+        specialEdge = SpecialEdgeStyle.THIN_SCAN_BORDER,
+        halationBloom = 0.20f,
+        sun400DaylightNegative = true,
+        edgeSoftnessAmount = 0.30f
+    )
+}
+
+object FilmRollCatalog {
+    val wide17Rolls: List<FilmRollSpec> = listOf(
+        FilmRollSpec(
+            id = "xpro_slide",
+            name = "X-Pro Slide",
+            shortLabel = "X-PRO",
+            profile = FilmStockProfiles.get(FilmPresetId.XPRO_SLIDE_VIBRANT)
+        ),
+        FilmRollSpec(
+            id = "sun_400",
+            name = "Sun 400",
+            shortLabel = "SUN 400",
+            profile = FilmStockProfiles.sun400()
+        )
+    )
+
+    private val rollsByCameraId: Map<String, List<FilmRollSpec>> = mapOf(
+        "wide-17" to wide17Rolls
+    )
+
+    fun rollsForCamera(cameraId: String): List<FilmRollSpec> =
+        rollsByCameraId[cameraId].orEmpty()
+
+    fun resolveRoll(cameraId: String, rollId: String): FilmRollSpec? {
+        val rolls = rollsByCameraId[cameraId] ?: return null
+        return rolls.firstOrNull { it.id == rollId } ?: rolls.firstOrNull()
+    }
+
+    fun resolveProfile(spec: CameraSpec, rollId: String): FilmStockProfile {
+        return resolveRoll(spec.id, rollId)?.profile ?: FilmStockProfiles.get(spec.filterPreset)
     }
 }

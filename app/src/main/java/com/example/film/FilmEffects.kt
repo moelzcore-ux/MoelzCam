@@ -106,13 +106,23 @@ object FilmEffects {
             val shouldered = if (rolloff > 0f && clamped > 0.62f) {
                 0.62f + (clamped - 0.62f) * (1f - rolloff * 1.45f)
             } else clamped
-            val sCurve = if (profile.cinemaVision500T) {
-                val t = shouldered.coerceIn(0f, 1f)
-                val smooth = t * t * (3f - 2f * t)
-                val lin = ((t - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
-                (lin * 0.62f + smooth * 0.38f).coerceIn(0f, 1f)
-            } else {
-                ((shouldered - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+            val sCurve = when {
+                profile.cinemaVision500T -> {
+                    val t = shouldered.coerceIn(0f, 1f)
+                    val smooth = t * t * (3f - 2f * t)
+                    val lin = ((t - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+                    (lin * 0.62f + smooth * 0.38f).coerceIn(0f, 1f)
+                }
+                profile.sun400DaylightNegative -> {
+                    // Natural toe curve: deep rich shadows with slight toe depth + punchy medium-high mid contrast
+                    val t = shouldered.coerceIn(0f, 1f)
+                    val toe = (t * t * (1.35f - 0.35f * t)).coerceIn(0f, 1f)
+                    val smooth = t * t * (3f - 2f * t)
+                    val lin = ((t - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+                    val mixed = lin * 0.56f + smooth * 0.30f + toe * 0.14f
+                    mixed.coerceIn(0f, 1f)
+                }
+                else -> ((shouldered - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
             }
             val lifted = (lift + sCurve * (255f - lift)).coerceIn(0f, 255f)
 
@@ -123,8 +133,8 @@ object FilmEffects {
             // Split tone shadows & highlights
             val tNorm = lifted / 255f
             if (profile.shadowTintStrength > 0f) {
-                val shadowCurve = if (profile.cinemaVision500T) {
-                    // Preserve deep cinema black floor while tinting darks & lower-mids cyan-teal
+                val shadowCurve = if (profile.cinemaVision500T || profile.sun400DaylightNegative) {
+                    // Preserve deep black floor while tinting lower shadows subtly
                     ((1f - tNorm).pow(1.65f)) * (0.28f + 0.72f * (tNorm * 4f).coerceIn(0f, 1f))
                 } else {
                     (1f - tNorm).pow(2.0f)
@@ -198,6 +208,23 @@ object FilmEffects {
                             g = (g - dom * 0.22f).toInt().coerceIn(0, 255)
                         }
                     }
+                    if (profile.sun400DaylightNegative) {
+                        // Punchy azure-cyan sky blues & deep cool-olive foliage (never neon green)
+                        if (b > r + 10 && b >= g - 8) {
+                            val skyDom = ((b - r) / 110f).coerceIn(0f, 1f)
+                            val lumFactor = (0.35f + 0.65f * ((0.299f * r + 0.587f * g + 0.114f * b) / 255f))
+                            val strength = skyDom * lumFactor
+                            r = (r - 16f * strength).toInt().coerceIn(0, 255)
+                            g = (g + 16f * strength).toInt().coerceIn(0, 255)
+                            b = (b + 28f * strength).toInt().coerceIn(0, 255)
+                        } else if (g > r + 6 && g > b + 6) {
+                            val greenExcess = ((g - max(r, b)) / 95f).coerceIn(0f, 1f)
+                            // Deepen & cool foliage toward rich olive
+                            r = (r * (1f - 0.04f * greenExcess) + 6f * greenExcess).toInt().coerceIn(0, 255)
+                            g = (g * (1f - 0.14f * greenExcess)).toInt().coerceIn(0, 255)
+                            b = (b * (1f - 0.03f * greenExcess) + 5f * greenExcess).toInt().coerceIn(0, 255)
+                        }
+                    }
                     if (profile.yellowBoost != 1f && r > b && g > b) {
                         val boost = (profile.yellowBoost - 1f) * 0.45f
                         r = (r + r * boost).toInt().coerceIn(0, 255)
@@ -229,7 +256,14 @@ object FilmEffects {
 
                 // Luminance-weighted organic film grain
                 val lumNorm = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
-                val midtoneWeight = (4f * lumNorm * (1f - lumNorm)).coerceIn(0.25f, 1.0f)
+                val midtoneWeight = if (profile.sun400DaylightNegative) {
+                    // Keep organic fine-medium grain visible across bright daylight skies and midtones
+                    val peak = 4f * lumNorm * (1f - lumNorm)
+                    val skyBoost = if (lumNorm in 0.45f..0.86f) 0.22f else 0f
+                    (0.32f + 0.68f * peak + skyBoost).coerceIn(0.32f, 1.0f)
+                } else {
+                    (4f * lumNorm * (1f - lumNorm)).coerceIn(0.25f, 1.0f)
+                }
                 val rawNoise = (rng.nextFloat() + rng.nextFloat() - 1f) // triangular ~Gaussian
                 val n = if (profile.grainCoarse) {
                     prevNoise = prevNoise * 0.42f + rawNoise * 0.58f
@@ -372,7 +406,7 @@ object FilmEffects {
         val cx = w * 0.5f
         val cy = h * 0.5f
         val maxR = hypot(cx, cy).coerceAtLeast(1f)
-        val blurRadius = (amount * 6f).toInt().coerceIn(1, 7)
+        val blurRadius = (amount * 7f).toInt().coerceIn(1, 7)
 
         for (y in 0 until h) {
             val dy = y - cy
@@ -380,8 +414,9 @@ object FilmEffects {
             for (x in 0 until w) {
                 val dx = x - cx
                 val rNorm = hypot(dx, dy) / maxR
+                val centerPx = srcPx[rowOff + x]
                 if (rNorm < sharpCenterRadius) {
-                    dstPx[rowOff + x] = srcPx[rowOff + x]
+                    dstPx[rowOff + x] = centerPx
                     continue
                 }
                 val blend = ((rNorm - sharpCenterRadius) / (1f - sharpCenterRadius)).coerceIn(0f, 1f)
@@ -398,7 +433,13 @@ object FilmEffects {
                         cnt++
                     }
                 }
-                dstPx[rowOff + x] = Color.rgb(sR / cnt, sG / cnt, sB / cnt)
+                val origR = (centerPx shr 16) and 0xFF
+                val origG = (centerPx shr 8) and 0xFF
+                val origB = centerPx and 0xFF
+                val outR = (origR * (1f - blend) + (sR / cnt) * blend).toInt().coerceIn(0, 255)
+                val outG = (origG * (1f - blend) + (sG / cnt) * blend).toInt().coerceIn(0, 255)
+                val outB = (origB * (1f - blend) + (sB / cnt) * blend).toInt().coerceIn(0, 255)
+                dstPx[rowOff + x] = Color.rgb(outR, outG, outB)
             }
         }
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -725,6 +766,28 @@ object FilmEffects {
                     nextFrame = null,
                     seed = seed
                 )
+            }
+
+            SpecialEdgeStyle.THIN_SCAN_BORDER -> {
+                val border = (min(w, h) * 0.014f).toInt().coerceAtLeast(4)
+                val out = Bitmap.createBitmap(w + border * 2, h + border * 2, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                canvas.drawColor(Color.rgb(10, 10, 10))
+                val gateRadius = (min(w, h) * 0.008f).coerceAtLeast(2f)
+                val clipRect = RectF(
+                    border.toFloat(),
+                    border.toFloat(),
+                    (border + w).toFloat(),
+                    (border + h).toFloat()
+                )
+                val gatePath = Path().apply {
+                    addRoundRect(clipRect, gateRadius, gateRadius, Path.Direction.CW)
+                }
+                canvas.save()
+                canvas.clipPath(gatePath)
+                canvas.drawBitmap(bitmap, border.toFloat(), border.toFloat(), null)
+                canvas.restore()
+                out
             }
 
             SpecialEdgeStyle.NONE -> {

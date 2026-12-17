@@ -56,6 +56,7 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
     val super8Seconds by viewModel.super8RecordingSeconds.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val lightboxPreview by viewModel.lightboxPreview.collectAsStateWithLifecycle()
+    val favoriteCameraIds by viewModel.favoriteCameraIds.collectAsStateWithLifecycle()
 
     NavHost(
         navController = navController,
@@ -69,8 +70,10 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
                 selectedCategory = selectedCategory,
                 developingCount = developingCount,
                 photoCount = photos.size,
+                favoriteCameraIds = favoriteCameraIds,
                 onSearchChange = viewModel::updateSearchQuery,
                 onCategorySelect = viewModel::selectCategory,
+                onToggleFavorite = viewModel::toggleFavoriteCamera,
                 onUseCamera = { spec ->
                     viewModel.selectCamera(spec.id)
                     navController.navigate(Routes.CAMERA) {

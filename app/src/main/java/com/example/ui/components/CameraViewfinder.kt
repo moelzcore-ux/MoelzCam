@@ -69,6 +69,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.film.FilmEffects
+import com.example.film.FilmRollCatalog
 import com.example.film.FilmStockProfiles
 import com.example.model.AspectRatioOption
 import com.example.model.CameraControlState
@@ -233,7 +234,9 @@ fun AnalogViewfinderBox(
     )
     LaunchedEffect(bridge) { onBridgeReady(bridge) }
 
-    val profile = remember(spec.filterPreset) { FilmStockProfiles.get(spec.filterPreset) }
+    val profile = remember(spec.id, spec.filterPreset, controls.filmRollId) {
+        FilmRollCatalog.resolveProfile(spec, controls.filmRollId)
+    }
     val previewMatrix = remember(profile, controls.evStep) {
         val cm = FilmEffects.buildPreviewColorMatrix(profile, controls.evStep)
         ColorMatrix(cm.array)

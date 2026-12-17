@@ -4,13 +4,16 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.Typeface
 import com.example.model.AspectRatioOption
 import com.example.model.CameraControlState
 import com.example.model.CameraSpec
 import com.example.model.ColorFlashGel
 import com.example.model.FilmPresetId
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -26,9 +29,10 @@ object FilmPipelineEngine {
         spec: CameraSpec,
         controls: CameraControlState,
         seed: Long = System.currentTimeMillis(),
-        maxDimension: Int = 1280
+        maxDimension: Int = 1280,
+        frameIndex: Int? = null
     ): Bitmap {
-        val profile = FilmStockProfiles.get(spec.filterPreset)
+        val profile = FilmRollCatalog.resolveProfile(spec, controls.filmRollId)
         val ratioOption = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }
         val effectiveRatio = if (spec.id == "135-zoom" && controls.panoramaEnabled) {
             AspectRatioOption.RATIO_PANO.ratio
@@ -58,6 +62,8 @@ object FilmPipelineEngine {
                 FilmEffects.applyRadialSoftness(cropped, amount = 0.45f, sharpCenterRadius = 0.38f)
             profile.softFocusAmount > 0f ->
                 FilmEffects.applyRadialSoftness(cropped, amount = profile.softFocusAmount, sharpCenterRadius = 0.25f)
+            profile.edgeSoftnessAmount > 0f ->
+                FilmEffects.applyRadialSoftness(cropped, amount = profile.edgeSoftnessAmount, sharpCenterRadius = 0.56f)
             else -> cropped
         }
 
@@ -87,13 +93,115 @@ object FilmPipelineEngine {
         } else ""
         val autodate = spec.id == "135-zoom" && controls.autodateEnabled
 
-        return FilmEffects.applySignatureFrameAndStamps(
+        val stamped = FilmEffects.applySignatureFrameAndStamps(
             bitmap = withOverlays,
             profile = profile,
             captionText = caption,
             autodateEnabled = autodate,
             seed = seed
         )
+
+        return if (spec.id == "120-m7") {
+            applyMediumFormat120Border(
+                bitmap = stamped,
+                frameIndex = frameIndex ?: controls.filmAdvanceCount,
+                seed = seed
+            )
+        } else {
+            stamped
+        }
+    }
+
+    /**
+     * Wraps processed 120 M7 (6:7 / 7:6) frames in a dark rebated 120 film negative scan border
+     * with authentic Kodak Vision3 500T edge markings, frame counters, and directional triangles.
+     */
+    private fun applyMediumFormat120Border(
+        bitmap: Bitmap,
+        frameIndex: Int,
+        seed: Long
+    ): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val marginX = (w * 0.025f).roundToInt().coerceAtLeast(8)
+        val marginY = (h * 0.055f).roundToInt().coerceAtLeast(18)
+
+        val totalW = w + marginX * 2
+        val totalH = h + marginY * 2
+        val out = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+
+        // Deep film rebate black (#0A0A0B)
+        canvas.drawColor(Color.rgb(10, 10, 11))
+        canvas.drawBitmap(bitmap, marginX.toFloat(), marginY.toFloat(), null)
+
+        val creamColor = Color.argb(235, 230, 222, 200) // #E6DEC8 with soft analog scan alpha (235)
+        val textSizePx = (marginY * 0.36f).coerceAtLeast(9f)
+        val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = creamColor
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            letterSpacing = 0.12f
+        }
+
+        val fm = edgePaint.fontMetrics
+        val baselineCenterOffset = -(fm.ascent + fm.descent) / 2f
+        val topCenterY = marginY * 0.5f
+        val topBaselineY = topCenterY + baselineCenterOffset
+        val botCenterY = marginY + h + marginY * 0.5f
+        val botBaselineY = botCenterY + baselineCenterOffset
+
+        val resolvedCounter = if (frameIndex > 0) {
+            frameIndex
+        } else {
+            (abs((seed ushr 8) % 45L).toInt() + 10)
+        }
+        val leftFrameNum = ((resolvedCounter - 1) % 89) + 10
+        val rightFrameNum = leftFrameNum + 1
+        val lowerExposureNum = ((resolvedCounter - 1) % 12) + 1
+
+        // Top rebate row: left frame number, centered film stock mark, right next frame number
+        val insetX = (w * 0.04f).coerceAtLeast(marginX.toFloat())
+        edgePaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(leftFrameNum.toString(), marginX + insetX, topBaselineY, edgePaint)
+
+        edgePaint.textAlign = Paint.Align.CENTER
+        canvas.drawText("KODAK  VISION3 500T", totalW * 0.5f, topBaselineY, edgePaint)
+
+        edgePaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(rightFrameNum.toString(), marginX + w - insetX, topBaselineY, edgePaint)
+
+        // Bottom rebate row: left small right-pointing triangle + center-offset triangle with frame index
+        val triPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = creamColor
+            style = Paint.Style.FILL
+        }
+        val triSize = textSizePx * 0.68f
+        val triHalfH = triSize * 0.52f
+
+        fun drawRightTriangle(tipLeftX: Float, centerY: Float) {
+            val path = Path().apply {
+                moveTo(tipLeftX, centerY - triHalfH)
+                lineTo(tipLeftX + triSize * 0.88f, centerY)
+                lineTo(tipLeftX, centerY + triHalfH)
+                close()
+            }
+            canvas.drawPath(path, triPaint)
+        }
+
+        drawRightTriangle(marginX + insetX, botCenterY)
+
+        val lowerComboX = totalW * 0.55f
+        drawRightTriangle(lowerComboX, botCenterY)
+        edgePaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(
+            lowerExposureNum.toString(),
+            lowerComboX + triSize * 0.88f + textSizePx * 0.42f,
+            botBaselineY,
+            edgePaint
+        )
+
+        return out
     }
 
     /**

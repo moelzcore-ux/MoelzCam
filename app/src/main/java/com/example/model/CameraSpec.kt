@@ -2,6 +2,7 @@ package com.example.model
 
 enum class CameraCategory(val label: String) {
     ALL("All"),
+    FAVORITES("Favorites"),
     MEDIUM_FORMAT("Medium Format"),
     THIRTY_FIVE_MM("35mm"),
     INSTANT("Instant"),

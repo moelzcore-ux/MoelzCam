@@ -428,7 +428,7 @@ private fun GalleryPhotoTile(
                     modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
                 ) {
                     Text(
-                        text = "S8",
+                        text = "S8 • MP4",
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 9.sp,
                         color = AccentAmber,

@@ -67,5 +67,23 @@ class ExampleUnitTest {
         assertTrue(m7Profile.shadowTintStrength > 0.3f)
         assertEquals(listOf(AspectRatioOption.RATIO_6_7, AspectRatioOption.RATIO_7_6), m7.ratios)
         assertTrue(com.example.model.CameraControlType.SWIRLY_BOKEH_TOGGLE in m7.controls)
+
+        assertEquals(640, com.example.film.Super8Mp4Encoder.alignDimension16(640))
+        assertEquals(480, com.example.film.Super8Mp4Encoder.alignDimension16(480))
+        assertEquals(368, com.example.film.Super8Mp4Encoder.alignDimension16(360))
+
+        assertEquals(CameraCategory.ALL, CameraCategory.entries[0])
+        assertEquals(CameraCategory.FAVORITES, CameraCategory.entries[1])
+        assertEquals("Favorites", CameraCategory.FAVORITES.label)
+
+        val wide17Rolls = com.example.film.FilmRollCatalog.rollsForCamera("wide-17")
+        assertEquals(2, wide17Rolls.size)
+        assertEquals("xpro_slide", wide17Rolls[0].id)
+        assertEquals("X-PRO", wide17Rolls[0].shortLabel)
+        assertEquals("sun_400", wide17Rolls[1].id)
+        assertEquals("SUN 400", wide17Rolls[1].shortLabel)
+        assertTrue(wide17Rolls[1].profile.sun400DaylightNegative)
+        assertTrue(wide17Rolls[1].profile.edgeSoftnessAmount > 0f)
+        assertEquals("xpro_slide", com.example.model.CameraControlState("wide-17").filmRollId)
     }
 }

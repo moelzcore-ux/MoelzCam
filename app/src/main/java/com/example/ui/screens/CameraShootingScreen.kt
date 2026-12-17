@@ -51,6 +51,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.film.FilmRollCatalog
 import com.example.model.CameraControlState
 import com.example.model.CameraSpec
 import com.example.ui.components.AnalogViewfinderBox
@@ -141,7 +142,7 @@ fun CameraShootingScreen(
                     nextFrameAt += framePeriodMs
                     if (nextFrameAt < now) nextFrameAt = now + framePeriodMs
                 }
-                delay(18L)
+                delay(8L)
             }
         }
     }
@@ -195,13 +196,16 @@ fun CameraShootingScreen(
                     )
                 }
                 Column {
+                    val activeRoll = remember(spec.id, controls.filmRollId) {
+                        FilmRollCatalog.resolveRoll(spec.id, controls.filmRollId)
+                    }
                     Text(
                         text = spec.name,
                         style = MaterialTheme.typography.titleMedium,
                         color = DarkroomTextPrimary
                     )
                     Text(
-                        text = spec.filmLabel,
+                        text = activeRoll?.name ?: spec.filmLabel,
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 10.sp,
                         color = Color(0xFFA09E97)

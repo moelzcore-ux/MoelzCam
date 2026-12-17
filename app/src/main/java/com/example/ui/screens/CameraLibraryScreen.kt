@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -62,6 +65,7 @@ import com.example.model.CameraSpec
 import com.example.ui.components.CameraBodyThumbnail
 import com.example.ui.theme.InkBlack
 import com.example.ui.theme.InkMuted
+import com.example.ui.theme.LomoRed
 import com.example.ui.theme.PaperBackground
 import com.example.ui.theme.PaperCardBorder
 import com.example.ui.theme.PaperSurface
@@ -76,8 +80,10 @@ fun CameraLibraryScreen(
     selectedCategory: CameraCategory,
     developingCount: Int,
     photoCount: Int,
+    favoriteCameraIds: Set<String> = emptySet(),
     onSearchChange: (String) -> Unit,
     onCategorySelect: (CameraCategory) -> Unit,
+    onToggleFavorite: (String) -> Unit = {},
     onUseCamera: (CameraSpec) -> Unit,
     onOpenActiveCamera: () -> Unit,
     onOpenGallery: () -> Unit
@@ -251,7 +257,7 @@ fun CameraLibraryScreen(
                 }
             }
 
-            // Filter Chips: All, Medium Format, 35mm, Instant, Special, Video
+            // Filter Chips: All, Favorites, Medium Format, 35mm, Instant, Special, Video
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -268,12 +274,32 @@ fun CameraLibraryScreen(
                         border = BorderStroke(1.dp, if (selected) InkBlack else PaperCardBorder),
                         modifier = Modifier.testTag("filter_chip_${cat.name.lowercase()}")
                     ) {
-                        Text(
-                            text = cat.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) PaperSurface else InkBlack,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
+                        if (cat == CameraCategory.FAVORITES) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (selected) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = null,
+                                    tint = if (selected) PaperSurface else LomoRed,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = cat.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) PaperSurface else InkBlack
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = cat.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) PaperSurface else InkBlack,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -287,11 +313,33 @@ fun CameraLibraryScreen(
                         .padding(32.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "No cameras match \"$searchQuery\"",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = InkMuted
-                    )
+                    if (selectedCategory == CameraCategory.FAVORITES && favoriteCameraIds.isEmpty()) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.testTag("favorites_empty_state")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FavoriteBorder,
+                                contentDescription = null,
+                                tint = InkMuted,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Text(
+                                text = "No favorite cameras yet. Tap the heart icon to save your favorites.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = InkMuted,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "No cameras match \"$searchQuery\"",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = InkMuted,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             } else {
                 LazyColumn(
@@ -300,9 +348,12 @@ fun CameraLibraryScreen(
                 ) {
                     items(cameras, key = { it.id }) { camera ->
                         val isActive = camera.id == activeCameraId
+                        val isFavorite = camera.id in favoriteCameraIds
                         CameraLibraryRow(
                             camera = camera,
                             isActive = isActive,
+                            isFavorite = isFavorite,
+                            onToggleFavorite = { onToggleFavorite(camera.id) },
                             onSelect = { onUseCamera(camera) }
                         )
                         HorizontalDivider(
@@ -320,6 +371,8 @@ fun CameraLibraryScreen(
 private fun CameraLibraryRow(
     camera: CameraSpec,
     isActive: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     onSelect: () -> Unit
 ) {
     Row(
@@ -394,38 +447,61 @@ private fun CameraLibraryRow(
 
         Spacer(modifier = Modifier.width(12.dp))
 
-        // Right: Unified Use / Selected button (NO yellow PRO / GET / price buttons)
-        if (isActive) {
-            Surface(
-                onClick = onSelect,
-                shape = RoundedCornerShape(22.dp),
-                color = InkBlack,
+        // Right: Favorite heart toggle neatly stacked above Use / Selected button
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            IconButton(
+                onClick = onToggleFavorite,
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .testTag("use_button_${camera.id}")
+                    .testTag("favorite_btn_${camera.id}")
             ) {
-                Text(
-                    text = "Selected",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = PaperSurface,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                Icon(
+                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (isFavorite) {
+                        "Remove ${camera.name} from favorites"
+                    } else {
+                        "Add ${camera.name} to favorites"
+                    },
+                    tint = if (isFavorite) LomoRed else InkMuted,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-        } else {
-            OutlinedButton(
-                onClick = onSelect,
-                shape = RoundedCornerShape(22.dp),
-                border = BorderStroke(1.25.dp, InkBlack),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = InkBlack),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("use_button_${camera.id}")
-            ) {
-                Text(
-                    text = "Use",
-                    style = MaterialTheme.typography.labelLarge
-                )
+
+            if (isActive) {
+                Surface(
+                    onClick = onSelect,
+                    shape = RoundedCornerShape(22.dp),
+                    color = InkBlack,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("use_button_${camera.id}")
+                ) {
+                    Text(
+                        text = "Selected",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = PaperSurface,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onSelect,
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.25.dp, InkBlack),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = InkBlack),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("use_button_${camera.id}")
+                ) {
+                    Text(
+                        text = "Use",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
         }
     }

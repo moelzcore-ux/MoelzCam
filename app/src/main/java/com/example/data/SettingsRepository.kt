@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.CameraCatalog
 import com.example.model.CameraControlState
@@ -17,15 +18,31 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 
 class SettingsRepository(private val context: Context) {
     private val activeCameraKey = stringPreferencesKey("active_camera_id")
+    private val favoriteCameraIdsKey = stringSetPreferencesKey("favorite_camera_ids")
 
     val activeCameraId: Flow<String> = context.settingsDataStore.data.map { prefs ->
         val id = prefs[activeCameraKey] ?: CameraCatalog.cameras.first().id
         if (CameraCatalog.cameras.any { it.id == id }) id else CameraCatalog.cameras.first().id
     }
 
+    val favoriteCameraIds: Flow<Set<String>> = context.settingsDataStore.data.map { prefs ->
+        prefs[favoriteCameraIdsKey] ?: emptySet()
+    }
+
     suspend fun setActiveCameraId(cameraId: String) {
         context.settingsDataStore.edit { prefs ->
             prefs[activeCameraKey] = cameraId
+        }
+    }
+
+    suspend fun toggleFavoriteCamera(cameraId: String) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[favoriteCameraIdsKey] ?: emptySet()
+            prefs[favoriteCameraIdsKey] = if (cameraId in current) {
+                current - cameraId
+            } else {
+                current + cameraId
+            }
         }
     }
 
@@ -63,7 +80,8 @@ class SettingsRepository(private val context: Context) {
         s.waistFinderOpen,
         s.filmAdvanceCount,
         s.swirlyBokehEnabled,
-        s.super8Fps
+        s.super8Fps,
+        s.filmRollId
     ).joinToString("|")
 
     private fun decode(cameraId: String, raw: String?): CameraControlState {
@@ -92,7 +110,8 @@ class SettingsRepository(private val context: Context) {
                 waistFinderOpen = p[16].toBoolean(),
                 filmAdvanceCount = p[17].toInt(),
                 swirlyBokehEnabled = p.getOrNull(18)?.toBooleanStrictOrNull() ?: false,
-                super8Fps = p.getOrNull(19)?.toIntOrNull()?.let { if (it == 24) 24 else 18 } ?: 18
+                super8Fps = p.getOrNull(19)?.toIntOrNull()?.let { if (it == 24) 24 else 18 } ?: 18,
+                filmRollId = p.getOrNull(20)?.takeIf { it.isNotBlank() } ?: "xpro_slide"
             )
         }.getOrDefault(CameraControlState(cameraId = cameraId))
     }
