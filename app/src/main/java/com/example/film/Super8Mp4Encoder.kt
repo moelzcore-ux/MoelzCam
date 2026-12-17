@@ -43,23 +43,20 @@ import java.util.concurrent.Executors
 /**
  * Hardware-accelerated H.264/MP4 encoder for VID 8 Super 8 reels.
  * Locked to 1280x720 (16:9 LANDSCAPE) output and composites res/raw/super8_overlay.mp4
- * directly via OpenGL ES Luminance Mask (smoothstep 0.04..0.12) + Overlay Blend shader
- * with automatic seamless looping.
+ * using a 2-pass OpenGL ES analog film pipeline:
+ *  - Pass 1 (Ping-Pong FBO): Gate weave (±0.0015), subtle optical softness, and 20% temporal frame blending.
+ *  - Pass 2 (Window Surface): Highlight halation (luma > 0.72), dynamic sinusoidal light leaks,
+ *    subtle gate flicker, lifted blacks (0.03), and Multiply Blend (filmColor * ovColor) with R.raw.super8_overlay.
  *
- * Includes multi-tier fallbacks (software Surface AVC encoder -> YUV420Flexible ByteBuffer encoder)
- * and defers MediaMuxer track registration/start until the first valid encoded sample arrives,
- * preventing MPEG4Writer "Stop() called but track is not started or stopped" errors.
- *
- * All EGL14, GLES20, SurfaceTexture, and MediaCodec work inside Writer is pinned to a single
+ * All EGL14, GLES20, FBO, SurfaceTexture, and MediaCodec work inside Writer is pinned to a single
  * dedicated OS thread so coroutine dispatcher hops never invalidate the current EGLDisplay/EGLContext.
  */
 object Super8Mp4Encoder {
     private const val TAG = "Super8Mp4Encoder"
     private const val OVERLAY_TAG = "Super8Overlay"
-    private const val BIT_RATE = 2_800_000
+    private const val BIT_RATE = 3_200_000
     private const val I_FRAME_INTERVAL_SEC = 1
     private const val EGL_RECORDABLE_ANDROID = 0x3142
-    private const val DEFAULT_OVERLAY_OPACITY = 0.62f
 
     const val OUTPUT_WIDTH = 1280
     const val OUTPUT_HEIGHT = 720
@@ -106,8 +103,8 @@ object Super8Mp4Encoder {
 
     /**
      * Fallback pipeline invoked when the primary hardware/default Surface encoder produces 0 samples
-     * or fails EGL swap (e.g. emulator GPU/codec quirks):
-     * 1. Retries OpenGL ES + super8_overlay.mp4 compositing using an explicit software AVC Surface encoder.
+     * or fails EGL swap:
+     * 1. Retries OpenGL ES analog pipeline + R.raw.super8_overlay compositing using a software AVC Surface encoder.
      * 2. If Surface encoding still yields 0 samples, encodes directly via COLOR_FormatYUV420Flexible ByteBuffers.
      */
     fun encodeFromJpegFilesFallback(
@@ -483,15 +480,14 @@ object Super8Mp4Encoder {
         height: Int = OUTPUT_HEIGHT,
         fps: Int = 18,
         private val context: Context? = null,
-        private val overlayOpacity: Float = DEFAULT_OVERLAY_OPACITY,
         private val preferSoftwareEncoder: Boolean = false
     ) {
-        // Output locked to 1280x720 (16:9 LANDSCAPE) for VID 8 Super 8 reels
+        // Output locked strictly to LANDSCAPE 1280x720 (16:9) for VID 8 Super 8 reels
         val width: Int = OUTPUT_WIDTH
         val height: Int = OUTPUT_HEIGHT
         val fps: Int = if (fps == 24) 24 else 18
 
-        // Dedicated single thread owning EGLDisplay, EGLContext, SurfaceTexture, and MediaCodec
+        // Dedicated single thread owning EGLDisplay, EGLContext, FBOs, SurfaceTexture, and MediaCodec
         private val encoderExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "Super8EglEncoder").apply { isDaemon = true }
         }
@@ -510,26 +506,40 @@ object Super8Mp4Encoder {
         private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
         private var eglSurfaceBroken = false
 
-        // Base-only GL program (safe fallback when overlay asset is missing or unavailable)
-        private var glBaseProgram = 0
-        private var basePosHandle = -1
-        private var baseTexHandle = -1
-        private var baseTexUniform = -1
+        // Base uploaded frame texture + Ping-Pong FBO textures for temporal frame blending (prevFrameTex)
         private var glBaseTextureId = 0
-
-        // Dual-texture GL program (Luminance Mask + Overlay Blend with OES SurfaceTexture)
-        private var glOverlayProgram = 0
-        private var ovPosHandle = -1
-        private var ovBaseCoordHandle = -1
-        private var ovCoordHandle = -1
-        private var ovBaseTexUniform = -1
-        private var ovTexUniform = -1
-        private var ovTexMatrixUniform = -1
-        private var ovOpacityUniform = -1
         private var glOverlayTextureId = 0
+        private val pingPongTextures = IntArray(2)
+        private val pingPongFbos = IntArray(2)
+        private var pingPongIndex = 0
+        private var hasPrevFrame = false
+
+        // Pass 1 GL program: Gate weave (±0.0015), subtle softness, and temporal blend (mix 0.20)
+        private var glTemporalProgram = 0
+        private var tempPosHandle = -1
+        private var tempBaseCoordHandle = -1
+        private var tempFboCoordHandle = -1
+        private var tempCurrentTexUniform = -1
+        private var tempPrevTexUniform = -1
+        private var tempHasPrevUniform = -1
+        private var tempTimeSecUniform = -1
+        private var tempTexelSizeUniform = -1
+
+        // Pass 2 GL program: Halation, dynamic light leaks, flicker, lifted blacks, and Multiply Blend
+        private var glCompositeProgram = 0
+        private var compPosHandle = -1
+        private var compFilmCoordHandle = -1
+        private var compOvCoordHandle = -1
+        private var compFilmTexUniform = -1
+        private var compOvTexUniform = -1
+        private var compOvMatrixUniform = -1
+        private var compUseOverlayUniform = -1
+        private var compTimeSecUniform = -1
+        private var compTexelSizeUniform = -1
 
         private var vertexBuffer: FloatBuffer? = null
         private var baseTexBuffer: FloatBuffer? = null
+        private var fboTexBuffer: FloatBuffer? = null
         private var overlayTexBuffer: FloatBuffer? = null
 
         // Looping MediaExtractor + MediaCodec overlay decoder -> SurfaceTexture
@@ -610,8 +620,10 @@ object Super8Mp4Encoder {
             outputFile.parentFile?.mkdirs()
             if (outputFile.exists()) outputFile.delete()
             eglSurfaceBroken = false
+            hasPrevFrame = false
+            pingPongIndex = 0
 
-            // Primary attempt: EGL14 + EGLExt.eglPresentationTimeANDROID + R.raw.super8_overlay decoder
+            // Primary attempt: EGL14 + 2-pass analog shaders + R.raw.super8_overlay Multiply Blend
             if (initCodecAndMuxer() && initEgl()) {
                 useCanvasFallback = false
                 initOverlayDecoderSafely()
@@ -653,7 +665,7 @@ object Super8Mp4Encoder {
                 } else {
                     false
                 }
-                renderBitmapToEgl(bitmap, useOverlay = hasOverlay)
+                renderBitmapWithAnalogPipeline(bitmap, useOverlay = hasOverlay)
                 GLES20.glFlush()
                 val ptsNs = frameIndex * 1_000_000_000L / fps
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
@@ -813,86 +825,141 @@ object Super8Mp4Encoder {
         }
 
         private fun initGlObjects() {
-            val baseVertexShader = """
-                attribute vec4 aPosition;
-                attribute vec2 aTexCoord;
-                varying vec2 vTexCoord;
-                void main() {
-                    gl_Position = aPosition;
-                    vTexCoord = aTexCoord;
-                }
-            """.trimIndent()
-            val baseFragmentShader = """
-                precision mediump float;
-                varying vec2 vTexCoord;
-                uniform sampler2D uTexture;
-                void main() {
-                    gl_FragColor = texture2D(uTexture, vTexCoord);
-                }
-            """.trimIndent()
-
-            glBaseProgram = buildProgram(baseVertexShader, baseFragmentShader)
-            basePosHandle = GLES20.glGetAttribLocation(glBaseProgram, "aPosition")
-            baseTexHandle = GLES20.glGetAttribLocation(glBaseProgram, "aTexCoord")
-            baseTexUniform = GLES20.glGetUniformLocation(glBaseProgram, "uTexture")
-
-            // Dual-texture Super 8 compositing shader: Luminance Mask (smoothstep 0.04..0.12) + Overlay Blend
-            val overlayVertexShader = """
+            // Pass 1 Shader: Gate Weave (±0.0015), Optical Softness, and Temporal Frame Blending (~20%)
+            val temporalVertexShader = """
                 attribute vec4 aPosition;
                 attribute vec2 aBaseTexCoord;
-                attribute vec2 aOverlayTexCoord;
-                uniform mat4 uOverlayTexMatrix;
+                attribute vec2 aFboTexCoord;
                 varying vec2 vBaseTexCoord;
-                varying vec2 vOverlayTexCoord;
+                varying vec2 vFboTexCoord;
                 void main() {
                     gl_Position = aPosition;
                     vBaseTexCoord = aBaseTexCoord;
+                    vFboTexCoord = aFboTexCoord;
+                }
+            """.trimIndent()
+            val temporalFragmentShader = """
+                precision mediump float;
+                varying vec2 vBaseTexCoord;
+                varying vec2 vFboTexCoord;
+                uniform sampler2D uCurrentTex;
+                uniform sampler2D uPrevTex;
+                uniform float uHasPrev;
+                uniform float uTimeSec;
+                uniform vec2 uTexelSize;
+
+                void main() {
+                    vec2 weave = vec2(
+                        sin(uTimeSec * 19.3 + 0.7) * 0.0015,
+                        cos(uTimeSec * 23.7 + 1.4) * 0.0015
+                    );
+                    vec2 baseUv = clamp(vBaseTexCoord + weave, vec2(0.0), vec2(1.0));
+
+                    vec3 c0 = texture2D(uCurrentTex, baseUv).rgb;
+                    vec3 cL = texture2D(uCurrentTex, clamp(baseUv + vec2(-uTexelSize.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+                    vec3 cR = texture2D(uCurrentTex, clamp(baseUv + vec2( uTexelSize.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+                    vec3 cU = texture2D(uCurrentTex, clamp(baseUv + vec2(0.0, -uTexelSize.y), vec2(0.0), vec2(1.0))).rgb;
+                    vec3 cD = texture2D(uCurrentTex, clamp(baseUv + vec2(0.0,  uTexelSize.y), vec2(0.0), vec2(1.0))).rgb;
+                    vec3 softCurr = c0 * 0.56 + (cL + cR + cU + cD) * 0.11;
+
+                    vec3 prevFrame = texture2D(uPrevTex, vFboTexCoord).rgb;
+                    vec3 blended = mix(softCurr, prevFrame, 0.20 * uHasPrev);
+                    gl_FragColor = vec4(blended, 1.0);
+                }
+            """.trimIndent()
+
+            glTemporalProgram = buildProgram(temporalVertexShader, temporalFragmentShader)
+            tempPosHandle = GLES20.glGetAttribLocation(glTemporalProgram, "aPosition")
+            tempBaseCoordHandle = GLES20.glGetAttribLocation(glTemporalProgram, "aBaseTexCoord")
+            tempFboCoordHandle = GLES20.glGetAttribLocation(glTemporalProgram, "aFboTexCoord")
+            tempCurrentTexUniform = GLES20.glGetUniformLocation(glTemporalProgram, "uCurrentTex")
+            tempPrevTexUniform = GLES20.glGetUniformLocation(glTemporalProgram, "uPrevTex")
+            tempHasPrevUniform = GLES20.glGetUniformLocation(glTemporalProgram, "uHasPrev")
+            tempTimeSecUniform = GLES20.glGetUniformLocation(glTemporalProgram, "uTimeSec")
+            tempTexelSizeUniform = GLES20.glGetUniformLocation(glTemporalProgram, "uTexelSize")
+
+            // Pass 2 Shader: Halation (luma > 0.72), Dynamic Sinusoidal Light Leaks, Flicker, Lifted Blacks (0.03), Multiply Blend
+            val compositeVertexShader = """
+                attribute vec4 aPosition;
+                attribute vec2 aFilmTexCoord;
+                attribute vec2 aOverlayTexCoord;
+                uniform mat4 uOverlayTexMatrix;
+                varying vec2 vFilmTexCoord;
+                varying vec2 vOverlayTexCoord;
+                void main() {
+                    gl_Position = aPosition;
+                    vFilmTexCoord = aFilmTexCoord;
                     vOverlayTexCoord = (uOverlayTexMatrix * vec4(aOverlayTexCoord, 0.0, 1.0)).xy;
                 }
             """.trimIndent()
-            val overlayFragmentShader = """
+            val compositeFragmentShader = """
                 #extension GL_OES_EGL_image_external : require
                 precision mediump float;
-                varying vec2 vBaseTexCoord;
+                varying vec2 vFilmTexCoord;
                 varying vec2 vOverlayTexCoord;
-                uniform sampler2D uBaseTex;
+                uniform sampler2D uFilmTex;
                 uniform samplerExternalOES uOverlayTex;
-                uniform float uOverlayOpacity;
+                uniform float uUseOverlay;
+                uniform float uTimeSec;
+                uniform vec2 uTexelSize;
+
+                float luma(vec3 c) {
+                    return dot(c, vec3(0.299, 0.587, 0.114));
+                }
 
                 void main() {
-                    vec3 baseColor = texture2D(uBaseTex, vBaseTexCoord).rgb;
-                    vec3 ovColor   = texture2D(uOverlayTex, vOverlayTexCoord).rgb;
+                    vec3 base = texture2D(uFilmTex, vFilmTexCoord).rgb;
 
-                    // 1. Deteksi lubang sprocket hitam pekat di sisi kiri (luminance sangat rendah)
-                    float ovLuma = dot(ovColor, vec3(0.299, 0.587, 0.114));
-                    float sprocketMask = smoothstep(0.04, 0.12, ovLuma);
+                    // 1. Halation tipis pada highlight tinggi (luminance > 0.72)
+                    vec2 hStep = uTexelSize * 4.5;
+                    float h1 = max(0.0, luma(texture2D(uFilmTex, clamp(vFilmTexCoord + vec2(-hStep.x, 0.0), vec2(0.0), vec2(1.0))).rgb) - 0.72);
+                    float h2 = max(0.0, luma(texture2D(uFilmTex, clamp(vFilmTexCoord + vec2( hStep.x, 0.0), vec2(0.0), vec2(1.0))).rgb) - 0.72);
+                    float h3 = max(0.0, luma(texture2D(uFilmTex, clamp(vFilmTexCoord + vec2(0.0, -hStep.y), vec2(0.0), vec2(1.0))).rgb) - 0.72);
+                    float h4 = max(0.0, luma(texture2D(uFilmTex, clamp(vFilmTexCoord + vec2(0.0,  hStep.y), vec2(0.0), vec2(1.0))).rgb) - 0.72);
+                    float hCenter = max(0.0, luma(base) - 0.72);
+                    float halationMask = clamp((hCenter * 0.30 + (h1 + h2 + h3 + h4) * 0.25) / 0.28, 0.0, 1.0);
+                    vec3 halationGlow = vec3(1.0, 0.30, 0.08) * 0.14 * halationMask;
 
-                    // 2. Blend grain, debu, dan bercak menggunakan Overlay Blend agar kontras video tetap terjaga
-                    vec3 blended = mix(
-                        2.0 * baseColor * ovColor,
-                        1.0 - 2.0 * (1.0 - baseColor) * (1.0 - ovColor),
-                        step(0.5, baseColor)
-                    );
+                    // 2. Light leaks dinamis di tepi kiri & kanan menggunakan fungsi sinus terhadap uTimeSec
+                    float leftEdge = smoothstep(0.28, 0.0, vFilmTexCoord.x);
+                    float rightEdge = smoothstep(0.72, 1.0, vFilmTexCoord.x);
+                    float leftPulse = pow(max(0.0, sin(uTimeSec * 1.15 + 0.4)), 3.0);
+                    float rightPulse = pow(max(0.0, sin(uTimeSec * 0.85 + 2.6)), 3.0);
+                    vec3 leftLeak = vec3(1.0, 0.48, 0.12) * (leftEdge * leftPulse * 0.28);
+                    vec3 rightLeak = vec3(1.0, 0.62, 0.20) * (rightEdge * rightPulse * 0.22);
 
-                    // 3. Campur tekstur overlay lalu timpa lubang sprocket hitam solid
-                    vec3 finalColor = mix(baseColor, blended, uOverlayOpacity);
-                    gl_FragColor = vec4(finalColor * sprocketMask, 1.0);
+                    // 3. Flicker tipis & lifted blacks (0.03) khas film scan sebelum Multiply Blend
+                    float flicker = 1.0 + sin(uTimeSec * 37.0 + cos(uTimeSec * 19.0)) * 0.022;
+                    vec3 filmColor = clamp(base * flicker + halationGlow + leftLeak + rightLeak, 0.0, 1.0);
+                    filmColor = filmColor * 0.97 + vec3(0.03);
+
+                    // 4. Final Composite (Multiply Blend)
+                    vec3 finalColor = filmColor;
+                    if (uUseOverlay > 0.5) {
+                        vec3 ovColor = texture2D(uOverlayTex, vOverlayTexCoord).rgb;
+                        finalColor = filmColor * ovColor;
+                    }
+                    gl_FragColor = vec4(finalColor, 1.0);
                 }
             """.trimIndent()
 
-            glOverlayProgram = buildProgram(overlayVertexShader, overlayFragmentShader)
-            ovPosHandle = GLES20.glGetAttribLocation(glOverlayProgram, "aPosition")
-            ovBaseCoordHandle = GLES20.glGetAttribLocation(glOverlayProgram, "aBaseTexCoord")
-            ovCoordHandle = GLES20.glGetAttribLocation(glOverlayProgram, "aOverlayTexCoord")
-            ovBaseTexUniform = GLES20.glGetUniformLocation(glOverlayProgram, "uBaseTex")
-            ovTexUniform = GLES20.glGetUniformLocation(glOverlayProgram, "uOverlayTex")
-            ovTexMatrixUniform = GLES20.glGetUniformLocation(glOverlayProgram, "uOverlayTexMatrix")
-            ovOpacityUniform = GLES20.glGetUniformLocation(glOverlayProgram, "uOverlayOpacity")
+            glCompositeProgram = buildProgram(compositeVertexShader, compositeFragmentShader)
+            compPosHandle = GLES20.glGetAttribLocation(glCompositeProgram, "aPosition")
+            compFilmCoordHandle = GLES20.glGetAttribLocation(glCompositeProgram, "aFilmTexCoord")
+            compOvCoordHandle = GLES20.glGetAttribLocation(glCompositeProgram, "aOverlayTexCoord")
+            compFilmTexUniform = GLES20.glGetUniformLocation(glCompositeProgram, "uFilmTex")
+            compOvTexUniform = GLES20.glGetUniformLocation(glCompositeProgram, "uOverlayTex")
+            compOvMatrixUniform = GLES20.glGetUniformLocation(glCompositeProgram, "uOverlayTexMatrix")
+            compUseOverlayUniform = GLES20.glGetUniformLocation(glCompositeProgram, "uUseOverlay")
+            compTimeSecUniform = GLES20.glGetUniformLocation(glCompositeProgram, "uTimeSec")
+            compTexelSizeUniform = GLES20.glGetUniformLocation(glCompositeProgram, "uTexelSize")
 
-            val textures = IntArray(2)
-            GLES20.glGenTextures(2, textures, 0)
+            val textures = IntArray(4)
+            GLES20.glGenTextures(4, textures, 0)
             glBaseTextureId = textures[0]
             glOverlayTextureId = textures[1]
+            pingPongTextures[0] = textures[2]
+            pingPongTextures[1] = textures[3]
 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glBaseTextureId)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -905,6 +972,39 @@ object Super8Mp4Encoder {
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+            GLES20.glGenFramebuffers(2, pingPongFbos, 0)
+            for (i in 0 until 2) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, pingPongTextures[i])
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D,
+                    0,
+                    GLES20.GL_RGBA,
+                    width,
+                    height,
+                    0,
+                    GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE,
+                    null
+                )
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, pingPongFbos[i])
+                GLES20.glFramebufferTexture2D(
+                    GLES20.GL_FRAMEBUFFER,
+                    GLES20.GL_COLOR_ATTACHMENT0,
+                    GLES20.GL_TEXTURE_2D,
+                    pingPongTextures[i],
+                    0
+                )
+                val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+                check(status == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                    "Framebuffer $i incomplete: 0x${Integer.toHexString(status)}"
+                }
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
 
             val vertices = floatArrayOf(
                 -1f, -1f,
@@ -919,8 +1019,8 @@ object Super8Mp4Encoder {
                 0f, 0f,
                 1f, 0f
             )
-            // SurfaceTexture transform matrix transforms standard GL bottom-up coords (0,0)..(1,1).
-            val overlayTexCoords = floatArrayOf(
+            // Standard GL bottom-up coords (0,0)..(1,1) for FBO textures and SurfaceTexture matrix transform.
+            val fboAndOverlayCoords = floatArrayOf(
                 0f, 0f,
                 1f, 0f,
                 0f, 1f,
@@ -935,10 +1035,14 @@ object Super8Mp4Encoder {
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer()
                 .apply { put(baseTexCoords); position(0) }
-            overlayTexBuffer = ByteBuffer.allocateDirect(overlayTexCoords.size * 4)
+            fboTexBuffer = ByteBuffer.allocateDirect(fboAndOverlayCoords.size * 4)
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer()
-                .apply { put(overlayTexCoords); position(0) }
+                .apply { put(fboAndOverlayCoords); position(0) }
+            overlayTexBuffer = ByteBuffer.allocateDirect(fboAndOverlayCoords.size * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+                .apply { put(fboAndOverlayCoords); position(0) }
         }
 
         private fun buildProgram(vertexCode: String, fragmentCode: String): Int {
@@ -1175,7 +1279,6 @@ object Super8Mp4Encoder {
                             }
 
                             if (isEos) {
-                                // Seamless loop back to start of R.raw.super8_overlay
                                 extractor.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                                 decoder.flush()
                                 overlayInputEos = false
@@ -1212,62 +1315,93 @@ object Super8Mp4Encoder {
             }
         }
 
-        private fun renderBitmapToEgl(bitmap: Bitmap, useOverlay: Boolean) {
+        private fun renderBitmapWithAnalogPipeline(bitmap: Bitmap, useOverlay: Boolean) {
             val uploadBmp = if (bitmap.config == Bitmap.Config.ARGB_8888) {
                 bitmap
             } else {
                 bitmap.copy(Bitmap.Config.ARGB_8888, false)
             }
             try {
+                val timeSec = frameIndex.toFloat() / fps.toFloat()
+                val texelX = 1.35f / width.toFloat()
+                val texelY = 1.35f / height.toFloat()
+
+                val currIdx = pingPongIndex
+                val prevIdx = 1 - pingPongIndex
+                val currFbo = pingPongFbos[currIdx]
+                val currTex = pingPongTextures[currIdx]
+                val prevTex = pingPongTextures[prevIdx]
+
+                // --- Pass 1: Temporal Frame Blending (mix 0.20) + Softness + Gate Weave into Ping-Pong FBO ---
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, currFbo)
                 GLES20.glViewport(0, 0, width, height)
                 GLES20.glClearColor(0f, 0f, 0f, 1f)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-                if (useOverlay && glOverlayProgram != 0) {
-                    GLES20.glUseProgram(glOverlayProgram)
+                GLES20.glUseProgram(glTemporalProgram)
 
-                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glBaseTextureId)
-                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploadBmp, 0)
-                    GLES20.glUniform1i(ovBaseTexUniform, 0)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glBaseTextureId)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploadBmp, 0)
+                GLES20.glUniform1i(tempCurrentTexUniform, 0)
 
-                    GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-                    GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, glOverlayTextureId)
-                    GLES20.glUniform1i(ovTexUniform, 1)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, prevTex)
+                GLES20.glUniform1i(tempPrevTexUniform, 1)
 
-                    GLES20.glUniformMatrix4fv(ovTexMatrixUniform, 1, false, overlayTexMatrix, 0)
-                    GLES20.glUniform1f(ovOpacityUniform, overlayOpacity.coerceIn(0f, 1f))
+                GLES20.glUniform1f(tempHasPrevUniform, if (hasPrevFrame) 1f else 0f)
+                GLES20.glUniform1f(tempTimeSecUniform, timeSec)
+                GLES20.glUniform2f(tempTexelSizeUniform, texelX, texelY)
 
-                    GLES20.glEnableVertexAttribArray(ovPosHandle)
-                    GLES20.glVertexAttribPointer(ovPosHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
-                    GLES20.glEnableVertexAttribArray(ovBaseCoordHandle)
-                    GLES20.glVertexAttribPointer(ovBaseCoordHandle, 2, GLES20.GL_FLOAT, false, 0, baseTexBuffer)
-                    GLES20.glEnableVertexAttribArray(ovCoordHandle)
-                    GLES20.glVertexAttribPointer(ovCoordHandle, 2, GLES20.GL_FLOAT, false, 0, overlayTexBuffer)
+                GLES20.glEnableVertexAttribArray(tempPosHandle)
+                GLES20.glVertexAttribPointer(tempPosHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
+                GLES20.glEnableVertexAttribArray(tempBaseCoordHandle)
+                GLES20.glVertexAttribPointer(tempBaseCoordHandle, 2, GLES20.GL_FLOAT, false, 0, baseTexBuffer)
+                GLES20.glEnableVertexAttribArray(tempFboCoordHandle)
+                GLES20.glVertexAttribPointer(tempFboCoordHandle, 2, GLES20.GL_FLOAT, false, 0, fboTexBuffer)
 
-                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-                    GLES20.glDisableVertexAttribArray(ovPosHandle)
-                    GLES20.glDisableVertexAttribArray(ovBaseCoordHandle)
-                    GLES20.glDisableVertexAttribArray(ovCoordHandle)
-                } else {
-                    GLES20.glUseProgram(glBaseProgram)
+                GLES20.glDisableVertexAttribArray(tempPosHandle)
+                GLES20.glDisableVertexAttribArray(tempBaseCoordHandle)
+                GLES20.glDisableVertexAttribArray(tempFboCoordHandle)
 
-                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glBaseTextureId)
-                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploadBmp, 0)
-                    GLES20.glUniform1i(baseTexUniform, 0)
+                // --- Pass 2: Halation + Dynamic Light Leaks + Flicker + Lifted Blacks + Multiply Blend ---
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glViewport(0, 0, width, height)
+                GLES20.glClearColor(0f, 0f, 0f, 1f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-                    GLES20.glEnableVertexAttribArray(basePosHandle)
-                    GLES20.glVertexAttribPointer(basePosHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
-                    GLES20.glEnableVertexAttribArray(baseTexHandle)
-                    GLES20.glVertexAttribPointer(baseTexHandle, 2, GLES20.GL_FLOAT, false, 0, baseTexBuffer)
+                GLES20.glUseProgram(glCompositeProgram)
 
-                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, currTex)
+                GLES20.glUniform1i(compFilmTexUniform, 0)
 
-                    GLES20.glDisableVertexAttribArray(basePosHandle)
-                    GLES20.glDisableVertexAttribArray(baseTexHandle)
-                }
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, glOverlayTextureId)
+                GLES20.glUniform1i(compOvTexUniform, 1)
+
+                GLES20.glUniformMatrix4fv(compOvMatrixUniform, 1, false, overlayTexMatrix, 0)
+                GLES20.glUniform1f(compUseOverlayUniform, if (useOverlay) 1f else 0f)
+                GLES20.glUniform1f(compTimeSecUniform, timeSec)
+                GLES20.glUniform2f(compTexelSizeUniform, texelX, texelY)
+
+                GLES20.glEnableVertexAttribArray(compPosHandle)
+                GLES20.glVertexAttribPointer(compPosHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
+                GLES20.glEnableVertexAttribArray(compFilmCoordHandle)
+                GLES20.glVertexAttribPointer(compFilmCoordHandle, 2, GLES20.GL_FLOAT, false, 0, fboTexBuffer)
+                GLES20.glEnableVertexAttribArray(compOvCoordHandle)
+                GLES20.glVertexAttribPointer(compOvCoordHandle, 2, GLES20.GL_FLOAT, false, 0, overlayTexBuffer)
+
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                GLES20.glDisableVertexAttribArray(compPosHandle)
+                GLES20.glDisableVertexAttribArray(compFilmCoordHandle)
+                GLES20.glDisableVertexAttribArray(compOvCoordHandle)
+
+                pingPongIndex = prevIdx
+                hasPrevFrame = true
             } finally {
                 if (uploadBmp !== bitmap) uploadBmp.recycle()
             }
@@ -1286,8 +1420,6 @@ object Super8Mp4Encoder {
                         if (tryAgainLoops > maxTryAgainLoops) break
                     }
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        // Defer muxer.addTrack + muxer.start until the first non-empty encoded sample arrives
-                        // so MPEG4Writer never logs "Stop() called but track is not started or stopped" if 0 samples emit.
                         if (!muxerStarted) {
                             pendingOutputFormat = enc.outputFormat
                         }
@@ -1375,7 +1507,6 @@ object Super8Mp4Encoder {
         }
 
         private fun releaseInternal() {
-            // Release SurfaceTexture while EGL context is still valid on this thread
             if (eglDisplay !== EGL14.EGL_NO_DISPLAY && eglInitialized) {
                 runCatching { ensureEglCurrent() }
             }
@@ -1385,6 +1516,17 @@ object Super8Mp4Encoder {
                 runCatching {
                     if (eglInitialized) {
                         ensureEglCurrent()
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                        if (pingPongFbos[0] != 0 || pingPongFbos[1] != 0) {
+                            GLES20.glDeleteFramebuffers(2, pingPongFbos, 0)
+                            pingPongFbos[0] = 0
+                            pingPongFbos[1] = 0
+                        }
+                        if (pingPongTextures[0] != 0 || pingPongTextures[1] != 0) {
+                            GLES20.glDeleteTextures(2, pingPongTextures, 0)
+                            pingPongTextures[0] = 0
+                            pingPongTextures[1] = 0
+                        }
                         if (glBaseTextureId != 0) {
                             GLES20.glDeleteTextures(1, intArrayOf(glBaseTextureId), 0)
                             glBaseTextureId = 0
@@ -1393,13 +1535,13 @@ object Super8Mp4Encoder {
                             GLES20.glDeleteTextures(1, intArrayOf(glOverlayTextureId), 0)
                             glOverlayTextureId = 0
                         }
-                        if (glBaseProgram != 0) {
-                            GLES20.glDeleteProgram(glBaseProgram)
-                            glBaseProgram = 0
+                        if (glTemporalProgram != 0) {
+                            GLES20.glDeleteProgram(glTemporalProgram)
+                            glTemporalProgram = 0
                         }
-                        if (glOverlayProgram != 0) {
-                            GLES20.glDeleteProgram(glOverlayProgram)
-                            glOverlayProgram = 0
+                        if (glCompositeProgram != 0) {
+                            GLES20.glDeleteProgram(glCompositeProgram)
+                            glCompositeProgram = 0
                         }
                         EGL14.eglMakeCurrent(
                             eglDisplay,
@@ -1420,6 +1562,7 @@ object Super8Mp4Encoder {
                 }
                 eglDisplay = EGL14.EGL_NO_DISPLAY
                 eglInitialized = false
+                hasPrevFrame = false
             }
             runCatching {
                 encoder?.stop()

@@ -352,7 +352,6 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                 val id = UUID.randomUUID().toString()
                 val now = System.currentTimeMillis()
                 val mp4File = MediaStoreExporter.getVideoAppFile(getApplication(), "vid8_${id}.mp4")
-                val useOverlayVideo = Super8Mp4Encoder.hasOverlayAsset(getApplication())
                 val (savedPaths, mp4Ready) = withContext(Dispatchers.Default) {
                     val compressed = pendingFrames.awaitAll()
                     val gradedAt: (Int) -> Bitmap? = { idx ->
@@ -362,8 +361,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                             raw?.let {
                                 val graded = FilmPipelineEngine.processSuper8GradedFrame(
                                     rawFrame = it,
-                                    frameIndex = idx,
-                                    includeProceduralOverlays = !useOverlayVideo
+                                    frameIndex = idx
                                 )
                                 it.recycle()
                                 graded
@@ -372,9 +370,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                     }
 
                     val paths = ArrayList<String>(compressed.size)
-                    var prevGraded: Bitmap? = null
                     var currGraded: Bitmap? = gradedAt(0)
-                    var nextGraded: Bitmap? = if (useOverlayVideo) null else gradedAt(1)
 
                     var mp4Writer: Super8Mp4Encoder.Writer? = null
                     var writerStarted = false
@@ -398,42 +394,21 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                         for (idx in compressed.indices) {
                             val curr = currGraded
                             if (curr != null) {
-                                val outputFrame = if (useOverlayVideo) {
-                                    // Video overlay mode active: keep frame clean without procedural borders/sprockets
-                                    curr
-                                } else {
-                                    FilmPipelineEngine.composeSuper8StripFrame(
-                                        currentGraded = curr,
-                                        prevGraded = prevGraded,
-                                        nextGraded = nextGraded,
-                                        frameIndex = idx
-                                    )
-                                }
                                 if (writerStarted) {
-                                    mp4Writer?.writeFrame(outputFrame)
+                                    mp4Writer?.writeFrame(curr)
                                     if (compressed.size == 1) {
-                                        mp4Writer?.writeFrame(outputFrame)
+                                        mp4Writer?.writeFrame(curr)
                                     }
                                 }
                                 val file = MediaStoreExporter.saveBitmapToAppStorage(
                                     getApplication(),
-                                    outputFrame,
+                                    curr,
                                     "vid8_${id}_$idx.jpg"
                                 )
-                                if (outputFrame !== curr) {
-                                    outputFrame.recycle()
-                                }
                                 paths.add(file.absolutePath)
                             }
-                            if (useOverlayVideo) {
-                                currGraded?.recycle()
-                                currGraded = gradedAt(idx + 1)
-                            } else {
-                                prevGraded?.recycle()
-                                prevGraded = currGraded
-                                currGraded = nextGraded
-                                nextGraded = gradedAt(idx + 2)
-                            }
+                            currGraded?.recycle()
+                            currGraded = gradedAt(idx + 1)
                         }
                         var mp4Ok = if (writerStarted) (mp4Writer?.finish() == true) else false
                         completedEncoding = true
@@ -447,9 +422,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                         }
                         paths to mp4Ok
                     } finally {
-                        prevGraded?.recycle()
                         currGraded?.recycle()
-                        nextGraded?.recycle()
                         if (!completedEncoding && writerStarted) {
                             mp4Writer?.abort()
                         }

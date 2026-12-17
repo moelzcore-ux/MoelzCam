@@ -322,19 +322,18 @@ object FilmPipelineEngine {
     }
 
     /**
-     * Grades one Super 8 frame for VID 8 locked to 1280x720 (16:9 landscape) with warm Super 8 stock,
-     * subtle exposure flicker, and film grain. Procedural borders/sprockets/optical overlays are skipped
-     * whenever res/raw/super8_overlay.mp4 video overlay mode is active.
+     * Grades one Super 8 frame for VID 8 locked to 1280x720 (16:9 landscape) with warm Super 8 stock
+     * and film grain, leaving halation, light leaks, gate weave, and border/dust compositing to
+     * Super8Mp4Encoder's OpenGL ES + R.raw.super8_overlay pipeline.
      */
     fun processSuper8GradedFrame(
         rawFrame: Bitmap,
-        frameIndex: Int,
-        includeProceduralOverlays: Boolean = false
+        frameIndex: Int
     ): Bitmap {
         val spec = com.example.model.CameraCatalog.byId("vid-8")
         val profile = FilmStockProfiles.get(spec.filterPreset)
         val rng = Random(frameIndex * 997L + 13L)
-        val flickerEv = (rng.nextFloat() - 0.5f) * 0.22f
+        val flickerEv = (rng.nextFloat() - 0.5f) * 0.14f
         val cropped = cropToAspectAndScale(
             rawFrame,
             AspectRatioOption.RATIO_16_9.ratio,
@@ -365,24 +364,8 @@ object FilmPipelineEngine {
             seed = seed
         )
         if (graded !== normalized && normalized !== rawFrame) normalized.recycle()
-        return if (includeProceduralOverlays) {
-            FilmEffects.applyOpticalOverlays(graded, profile, seed)
-        } else {
-            graded
-        }
+        return graded
     }
-
-    fun composeSuper8StripFrame(
-        currentGraded: Bitmap,
-        prevGraded: Bitmap?,
-        nextGraded: Bitmap?,
-        frameIndex: Int
-    ): Bitmap = FilmEffects.applySuper8FilmStripFrame(
-        current = currentGraded,
-        prevFrame = prevGraded,
-        nextFrame = nextGraded,
-        seed = frameIndex * 733L + 19L
-    )
 
     private fun cropZoom(src: Bitmap, zoomFactor: Float): Bitmap {
         if (zoomFactor <= 1.02f) return src
