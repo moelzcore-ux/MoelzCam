@@ -50,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -248,6 +247,7 @@ fun AnalogViewfinderBox(
         spec.id == "135-zoom" && controls.panoramaEnabled -> AspectRatioOption.RATIO_PANO.ratio
         spec.id == "pen" -> 0.72f
         spec.id == "1234" -> 0.78f
+        spec.id == "vid-8" -> 16f / 9f
         else -> ratioOption.ratio
     }
     val effectiveAspect by animateFloatAsState(
@@ -421,26 +421,6 @@ fun AnalogViewfinderBox(
                     )
                 }
 
-                // VID 8 live Super 8 gate & sprocket strip preview matching film output
-                if (spec.id == "vid-8") {
-                    val stripW = size.width * 0.155f
-                    val filmBase = Color(0xD81D1511)
-                    drawRect(filmBase, Offset.Zero, Size(stripW, size.height))
-                    drawRect(filmBase, Offset(stripW, 0f), Size(size.width - stripW, size.height * 0.085f))
-                    drawRect(filmBase, Offset(stripW, size.height * 0.915f), Size(size.width - stripW, size.height * 0.085f))
-
-                    val holeTopLeft = Offset(stripW * 0.21f, size.height * 0.39f)
-                    val holeSize = Size(stripW * 0.58f, size.height * 0.22f)
-                    val holeCorner = CornerRadius(stripW * 0.16f, stripW * 0.16f)
-                    drawRoundRect(Color(0xFF060504), holeTopLeft, holeSize, holeCorner)
-                    drawRoundRect(
-                        color = Color(0xFFB09068),
-                        topLeft = holeTopLeft,
-                        size = holeSize,
-                        cornerRadius = holeCorner,
-                        style = Stroke(width = 2.2f)
-                    )
-                }
             }
 
             // 503CW Waist-level Finder Idle State: shows Peter Adams quote until tapped/shot (PRD 8A.4)

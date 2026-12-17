@@ -2,11 +2,14 @@ package com.example.film
 
 import android.content.Context
 import android.content.res.AssetFileDescriptor
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -23,10 +26,12 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import com.example.R
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -37,26 +42,54 @@ import java.util.concurrent.Executors
 
 /**
  * Hardware-accelerated H.264/MP4 encoder for VID 8 Super 8 reels.
- * Encodes a stream of Bitmaps into a standard .mp4 file using MediaCodec (COLOR_FormatSurface),
- * EGL14, and MediaMuxer with exact 18/24 FPS timestamps, compositing res/raw/super8_overlay.mp4
- * via an OpenGL ES Luminance Mask + Overlay Blend shader with automatic seamless looping.
+ * Locked to 1280x720 (16:9 LANDSCAPE) output and composites res/raw/super8_overlay.mp4
+ * directly via OpenGL ES Luminance Mask (smoothstep 0.04..0.12) + Overlay Blend shader
+ * with automatic seamless looping.
+ *
+ * Includes multi-tier fallbacks (software Surface AVC encoder -> YUV420Flexible ByteBuffer encoder)
+ * and defers MediaMuxer track registration/start until the first valid encoded sample arrives,
+ * preventing MPEG4Writer "Stop() called but track is not started or stopped" errors.
  *
  * All EGL14, GLES20, SurfaceTexture, and MediaCodec work inside Writer is pinned to a single
  * dedicated OS thread so coroutine dispatcher hops never invalidate the current EGLDisplay/EGLContext.
  */
 object Super8Mp4Encoder {
     private const val TAG = "Super8Mp4Encoder"
+    private const val OVERLAY_TAG = "Super8Overlay"
     private const val BIT_RATE = 2_800_000
     private const val I_FRAME_INTERVAL_SEC = 1
     private const val EGL_RECORDABLE_ANDROID = 0x3142
-    private const val OVERLAY_RESOURCE_NAME = "super8_overlay"
     private const val DEFAULT_OVERLAY_OPACITY = 0.62f
+
+    const val OUTPUT_WIDTH = 1280
+    const val OUTPUT_HEIGHT = 720
 
     /**
      * Rounds dimension to a multiple of 16 (minimum 64) for maximum compatibility
      * across Qualcomm, MediaTek, Exynos, and software H.264 encoders.
      */
     fun alignDimension16(value: Int): Int = ((value + 8) / 16 * 16).coerceAtLeast(64)
+
+    fun hasOverlayAsset(context: Context?): Boolean {
+        val ctx = context ?: return false
+        var afd: AssetFileDescriptor? = null
+        return try {
+            afd = ctx.resources.openRawResourceFd(R.raw.super8_overlay)
+            afd != null && afd.length > 0L
+        } catch (e: Resources.NotFoundException) {
+            Log.e(OVERLAY_TAG, "R.raw.super8_overlay resource not found", e)
+            false
+        } catch (t: Throwable) {
+            Log.e(OVERLAY_TAG, "Failed opening R.raw.super8_overlay asset check", t)
+            false
+        } finally {
+            try {
+                afd?.close()
+            } catch (t: Throwable) {
+                Log.e(OVERLAY_TAG, "Failed closing AssetFileDescriptor during overlay check", t)
+            }
+        }
+    }
 
     fun encodeFromJpegFiles(
         framePaths: List<String>,
@@ -65,49 +98,397 @@ object Super8Mp4Encoder {
         context: Context? = null
     ): Boolean {
         if (framePaths.isEmpty()) return false
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(framePaths.first(), bounds)
-        val rawW = if (bounds.outWidth > 0) bounds.outWidth else 640
-        val rawH = if (bounds.outHeight > 0) bounds.outHeight else 480
-        val targetW = alignDimension16(maxOf(rawW, 640))
-        val targetH = alignDimension16((targetW * rawH.toFloat() / rawW.toFloat()).toInt())
+        if (encodeWithWriter(framePaths, outputFile, fps, context, preferSoftwareEncoder = false)) {
+            return true
+        }
+        return encodeFromJpegFilesFallback(framePaths, outputFile, fps, context)
+    }
 
+    /**
+     * Fallback pipeline invoked when the primary hardware/default Surface encoder produces 0 samples
+     * or fails EGL swap (e.g. emulator GPU/codec quirks):
+     * 1. Retries OpenGL ES + super8_overlay.mp4 compositing using an explicit software AVC Surface encoder.
+     * 2. If Surface encoding still yields 0 samples, encodes directly via COLOR_FormatYUV420Flexible ByteBuffers.
+     */
+    fun encodeFromJpegFilesFallback(
+        framePaths: List<String>,
+        outputFile: File,
+        fps: Int,
+        context: Context? = null
+    ): Boolean {
+        if (framePaths.isEmpty()) return false
+        if (encodeWithWriter(framePaths, outputFile, fps, context, preferSoftwareEncoder = true)) {
+            return true
+        }
+        return encodeWithByteBufferYuv420(framePaths, outputFile, fps)
+    }
+
+    private fun resolveTargetDimensions(): Pair<Int, Int> = OUTPUT_WIDTH to OUTPUT_HEIGHT
+
+    private fun encodeWithWriter(
+        framePaths: List<String>,
+        outputFile: File,
+        fps: Int,
+        context: Context?,
+        preferSoftwareEncoder: Boolean
+    ): Boolean {
+        val (targetW, targetH) = resolveTargetDimensions()
         val writer = Writer(
             outputFile = outputFile,
             width = targetW,
             height = targetH,
             fps = fps,
-            context = context
+            context = context,
+            preferSoftwareEncoder = preferSoftwareEncoder
         )
         if (!writer.start()) return false
         var success = false
+        var lastBmp: Bitmap? = null
         try {
+            var written = 0
             for (path in framePaths) {
                 val bmp = BitmapFactory.decodeFile(path) ?: continue
-                try {
-                    writer.writeFrame(bmp)
-                } finally {
-                    bmp.recycle()
-                }
+                writer.writeFrame(bmp)
+                written++
+                lastBmp?.recycle()
+                lastBmp = bmp
+            }
+            if (written == 1 && lastBmp != null) {
+                writer.writeFrame(lastBmp)
             }
             success = writer.finish()
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed encoding MP4 from JPEG frames", t)
+            Log.e(TAG, "Failed encoding MP4 from JPEG frames (preferSoftware=$preferSoftwareEncoder)", t)
             writer.abort()
+        } finally {
+            lastBmp?.recycle()
         }
         return success
     }
 
+    private fun isSoftwareCodec(info: MediaCodecInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (info.isSoftwareOnly) return true
+        }
+        val name = info.name.lowercase()
+        return name.startsWith("omx.google.") || name.startsWith("c2.android.")
+    }
+
+    private fun findAvcEncoder(
+        format: MediaFormat,
+        requiredColorFormat: Int,
+        preferSoftware: Boolean
+    ): MediaCodec? {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        val candidates = list.codecInfos.filter { info ->
+            info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }
+        }
+
+        val matching = candidates.filter { info ->
+            runCatching {
+                val caps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val supportsColor = caps.colorFormats.any { it == requiredColorFormat }
+                supportsColor && (caps.isFormatSupported(format) || caps.videoCapabilities?.isSizeSupported(
+                    format.getInteger(MediaFormat.KEY_WIDTH),
+                    format.getInteger(MediaFormat.KEY_HEIGHT)
+                ) == true)
+            }.getOrDefault(false)
+        }
+
+        val ordered = if (preferSoftware) {
+            matching.filter { isSoftwareCodec(it) }
+        } else {
+            matching.sortedBy { if (isSoftwareCodec(it)) 1 else 0 }
+        }
+
+        for (info in ordered) {
+            runCatching {
+                return MediaCodec.createByCodecName(info.name)
+            }
+        }
+
+        if (!preferSoftware) {
+            runCatching {
+                return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            }
+            val codecName = list.findEncoderForFormat(format) ?: return null
+            return runCatching { MediaCodec.createByCodecName(codecName) }.getOrNull()
+        }
+        return null
+    }
+
+    private fun findSoftwareVideoDecoder(mime: String): MediaCodec? {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        val softwareDecoders = list.codecInfos.filter { info ->
+            !info.isEncoder &&
+                isSoftwareCodec(info) &&
+                info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+        }
+        for (info in softwareDecoders) {
+            try {
+                return MediaCodec.createByCodecName(info.name)
+            } catch (t: Throwable) {
+                Log.e(OVERLAY_TAG, "Failed creating software overlay decoder ${info.name}", t)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Universal software/ByteBuffer fallback locked to 1280x720 (16:9 landscape)
+     * using COLOR_FormatYUV420Flexible (no EGLSurface required).
+     */
+    private fun encodeWithByteBufferYuv420(
+        framePaths: List<String>,
+        outputFile: File,
+        fps: Int
+    ): Boolean {
+        val normalizedFps = if (fps == 24) 24 else 18
+        val (targetW, targetH) = resolveTargetDimensions()
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, targetW, targetH).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
+            setInteger(MediaFormat.KEY_FRAME_RATE, normalizedFps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_SEC)
+        }
+
+        val codec = findAvcEncoder(
+            format = format,
+            requiredColorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+            preferSoftware = true
+        ) ?: findAvcEncoder(
+            format = format,
+            requiredColorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+            preferSoftware = false
+        ) ?: return false
+
+        outputFile.parentFile?.mkdirs()
+        if (outputFile.exists()) outputFile.delete()
+
+        var muxer: MediaMuxer? = null
+        var pendingFormat: MediaFormat? = null
+        var trackIndex = -1
+        var muxerStarted = false
+        var writtenSamples = 0L
+        var lastPtsUs = -1L
+        val bufferInfo = MediaCodec.BufferInfo()
+        val scaledBmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val scaledCanvas = Canvas(scaledBmp)
+        val scaledPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val dstRect = Rect(0, 0, targetW, targetH)
+        val argbPixels = IntArray(targetW * targetH)
+
+        fun drainYuvEncoder(endOfStream: Boolean) {
+            val mux = muxer ?: return
+            var tryAgainLoops = 0
+            val maxLoops = if (writtenSamples == 0L) 80 else 150
+            while (true) {
+                val outIdx = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
+                when {
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (!endOfStream) break
+                        tryAgainLoops++
+                        if (tryAgainLoops > maxLoops) break
+                    }
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            pendingFormat = codec.outputFormat
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        tryAgainLoops = 0
+                        val encoded = codec.getOutputBuffer(outIdx)
+                        if (encoded != null) {
+                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                bufferInfo.size = 0
+                            }
+                            if (bufferInfo.size > 0) {
+                                if (!muxerStarted) {
+                                    val fmt = pendingFormat ?: codec.outputFormat
+                                    trackIndex = mux.addTrack(fmt)
+                                    mux.start()
+                                    muxerStarted = true
+                                }
+                                encoded.position(bufferInfo.offset)
+                                encoded.limit(bufferInfo.offset + bufferInfo.size)
+                                if (bufferInfo.presentationTimeUs <= lastPtsUs) {
+                                    bufferInfo.presentationTimeUs = lastPtsUs + 1L
+                                }
+                                lastPtsUs = bufferInfo.presentationTimeUs
+                                mux.writeSampleData(trackIndex, encoded, bufferInfo)
+                                writtenSamples++
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        return try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
+                setOrientationHint(0)
+            }
+
+            val expandedPaths = if (framePaths.size == 1) listOf(framePaths[0], framePaths[0]) else framePaths
+            var frameIdx = 0L
+            for (path in expandedPaths) {
+                val decoded = BitmapFactory.decodeFile(path) ?: continue
+                try {
+                    scaledCanvas.drawBitmap(decoded, null, dstRect, scaledPaint)
+                } finally {
+                    decoded.recycle()
+                }
+                scaledBmp.getPixels(argbPixels, 0, targetW, 0, 0, targetW, targetH)
+
+                var queued = false
+                var inputWaits = 0
+                while (!queued && inputWaits < 120) {
+                    drainYuvEncoder(endOfStream = false)
+                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val ptsUs = frameIdx * 1_000_000L / normalizedFps
+                        val image = runCatching { codec.getInputImage(inIdx) }.getOrNull()
+                        val bytesWritten = if (image != null) {
+                            fillYuvImageFromArgb(image, argbPixels, targetW, targetH)
+                        } else {
+                            val buf = codec.getInputBuffer(inIdx)
+                            if (buf != null) fillI420BufferFromArgb(buf, argbPixels, targetW, targetH) else 0
+                        }
+                        if (bytesWritten > 0) {
+                            codec.queueInputBuffer(inIdx, 0, bytesWritten, ptsUs, 0)
+                            frameIdx++
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
+                        }
+                        queued = true
+                    } else {
+                        inputWaits++
+                    }
+                }
+            }
+
+            if (frameIdx == 0L) return false
+
+            var eosQueued = false
+            var eosWaits = 0
+            while (!eosQueued && eosWaits < 80) {
+                drainYuvEncoder(endOfStream = false)
+                val inIdx = codec.dequeueInputBuffer(10_000L)
+                if (inIdx >= 0) {
+                    val ptsUs = frameIdx * 1_000_000L / normalizedFps
+                    codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    eosQueued = true
+                } else {
+                    eosWaits++
+                }
+            }
+            drainYuvEncoder(endOfStream = true)
+            writtenSamples > 0L && outputFile.exists() && outputFile.length() > 0L
+        } catch (t: Throwable) {
+            Log.e(TAG, "ByteBuffer YUV420 fallback encoding failed", t)
+            false
+        } finally {
+            scaledBmp.recycle()
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
+            runCatching {
+                if (muxerStarted && writtenSamples > 0L) muxer?.stop()
+            }
+            runCatching { muxer?.release() }
+            if (writtenSamples == 0L || !outputFile.exists() || outputFile.length() == 0L) {
+                runCatching { outputFile.delete() }
+            }
+        }
+    }
+
+    private fun fillYuvImageFromArgb(image: Image, argb: IntArray, width: Int, height: Int): Int {
+        val planes = image.planes
+        if (planes.size < 3) return 0
+        val yBuf = planes[0].buffer
+        val uBuf = planes[1].buffer
+        val vBuf = planes[2].buffer
+        val yRowStride = planes[0].rowStride
+        val yPixelStride = planes[0].pixelStride
+        val uRowStride = planes[1].rowStride
+        val uPixelStride = planes[1].pixelStride
+        val vRowStride = planes[2].rowStride
+        val vPixelStride = planes[2].pixelStride
+
+        for (j in 0 until height) {
+            val rowOffset = j * width
+            val yRowPos = j * yRowStride
+            val uvRow = j ushr 1
+            val uRowPos = uvRow * uRowStride
+            val vRowPos = uvRow * vRowStride
+            val writeUvRow = (j and 1) == 0
+
+            for (i in 0 until width) {
+                val c = argb[rowOffset + i]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
+                yBuf.put(yRowPos + i * yPixelStride, y.toByte())
+
+                if (writeUvRow && (i and 1) == 0) {
+                    val uvCol = i ushr 1
+                    val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                    val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                    uBuf.put(uRowPos + uvCol * uPixelStride, u.toByte())
+                    vBuf.put(vRowPos + uvCol * vPixelStride, v.toByte())
+                }
+            }
+        }
+        return width * height * 3 / 2
+    }
+
+    private fun fillI420BufferFromArgb(buffer: ByteBuffer, argb: IntArray, width: Int, height: Int): Int {
+        buffer.clear()
+        val ySize = width * height
+        val uvSize = ySize / 4
+        if (buffer.capacity() < ySize + uvSize * 2) return 0
+        val vStart = ySize + uvSize
+        for (j in 0 until height) {
+            val rowOffset = j * width
+            val uvRowOffset = (j ushr 1) * (width ushr 1)
+            val writeUvRow = (j and 1) == 0
+            for (i in 0 until width) {
+                val c = argb[rowOffset + i]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
+                buffer.put(rowOffset + i, y.toByte())
+                if (writeUvRow && (i and 1) == 0) {
+                    val uvIdx = uvRowOffset + (i ushr 1)
+                    val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                    val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                    buffer.put(ySize + uvIdx, u.toByte())
+                    buffer.put(vStart + uvIdx, v.toByte())
+                }
+            }
+        }
+        return ySize + uvSize * 2
+    }
+
     class Writer(
         private val outputFile: File,
-        width: Int = 640,
-        height: Int = 480,
+        width: Int = OUTPUT_WIDTH,
+        height: Int = OUTPUT_HEIGHT,
         fps: Int = 18,
         private val context: Context? = null,
-        private val overlayOpacity: Float = DEFAULT_OVERLAY_OPACITY
+        private val overlayOpacity: Float = DEFAULT_OVERLAY_OPACITY,
+        private val preferSoftwareEncoder: Boolean = false
     ) {
-        val width: Int = alignDimension16(width)
-        val height: Int = alignDimension16(height)
+        // Output locked to 1280x720 (16:9 LANDSCAPE) for VID 8 Super 8 reels
+        val width: Int = OUTPUT_WIDTH
+        val height: Int = OUTPUT_HEIGHT
         val fps: Int = if (fps == 24) 24 else 18
 
         // Dedicated single thread owning EGLDisplay, EGLContext, SurfaceTexture, and MediaCodec
@@ -118,13 +499,16 @@ object Super8Mp4Encoder {
         private var encoder: MediaCodec? = null
         private var inputSurface: Surface? = null
         private var muxer: MediaMuxer? = null
+        private var pendingOutputFormat: MediaFormat? = null
         private var trackIndex = -1
         private var muxerStarted = false
 
         private var useCanvasFallback = false
         private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+        private var eglInitialized = false
         private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
         private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+        private var eglSurfaceBroken = false
 
         // Base-only GL program (safe fallback when overlay asset is missing or unavailable)
         private var glBaseProgram = 0
@@ -158,6 +542,7 @@ object Super8Mp4Encoder {
         private val overlayBufferInfo = MediaCodec.BufferInfo()
         private var overlayInputEos = false
         private var overlayFrameReady = false
+        private var overlayConsecutiveTimeouts = 0
         private val overlayFrameLock = Object()
         private var overlayNewFrameAvailable = false
         private val overlayTexMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
@@ -176,7 +561,11 @@ object Super8Mp4Encoder {
         fun start(): Boolean {
             if (encoderExecutor.isShutdown) return false
             return try {
-                runOnEncoderThread { startOnThread() }
+                val started = runOnEncoderThread { startOnThread() }
+                if (!started) {
+                    runCatching { encoderExecutor.shutdown() }
+                }
+                started
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed starting Super8 encoder", t)
                 abort()
@@ -220,8 +609,9 @@ object Super8Mp4Encoder {
         private fun startOnThread(): Boolean {
             outputFile.parentFile?.mkdirs()
             if (outputFile.exists()) outputFile.delete()
+            eglSurfaceBroken = false
 
-            // Primary attempt: EGL14 + EGLExt.eglPresentationTimeANDROID + optional overlay MP4 decoder
+            // Primary attempt: EGL14 + EGLExt.eglPresentationTimeANDROID + R.raw.super8_overlay decoder
             if (initCodecAndMuxer() && initEgl()) {
                 useCanvasFallback = false
                 initOverlayDecoderSafely()
@@ -229,7 +619,7 @@ object Super8Mp4Encoder {
             }
             releaseInternal()
 
-            // Fallback attempt: Surface.lockCanvas + deterministic muxer timestamps (no overlay)
+            // Secondary attempt: Surface.lockCanvas + deterministic muxer timestamps
             if (initCodecAndMuxer()) {
                 useCanvasFallback = true
                 return true
@@ -241,6 +631,7 @@ object Super8Mp4Encoder {
 
         private fun writeFrameOnThread(bitmap: Bitmap) {
             val enc = encoder ?: return
+            if (eglSurfaceBroken) return
             drainEncoder(enc, endOfStream = false)
 
             if (useCanvasFallback) {
@@ -254,6 +645,7 @@ object Super8Mp4Encoder {
             } else {
                 if (!ensureEglCurrent()) {
                     Log.w(TAG, "EGL context lost before frame render; skipping frame")
+                    eglSurfaceBroken = true
                     return
                 }
                 val hasOverlay = if (overlayDecoderActive) {
@@ -262,9 +654,16 @@ object Super8Mp4Encoder {
                     false
                 }
                 renderBitmapToEgl(bitmap, useOverlay = hasOverlay)
+                GLES20.glFlush()
                 val ptsNs = frameIndex * 1_000_000_000L / fps
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
-                EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                val swapped = EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                if (!swapped) {
+                    val err = EGL14.eglGetError()
+                    Log.w(TAG, "eglSwapBuffers failed with 0x${Integer.toHexString(err)}")
+                    eglSurfaceBroken = true
+                    return
+                }
             }
             frameIndex++
         }
@@ -272,7 +671,7 @@ object Super8Mp4Encoder {
         private fun finishOnThread(): Boolean {
             val enc = encoder ?: return false
             return try {
-                if (frameIndex == 0L) {
+                if (frameIndex == 0L || eglSurfaceBroken) {
                     abortOnThread()
                     return false
                 }
@@ -303,7 +702,8 @@ object Super8Mp4Encoder {
                 return false
             }
             if (EGL14.eglGetCurrentContext() == eglContext &&
-                EGL14.eglGetCurrentDisplay() == eglDisplay
+                EGL14.eglGetCurrentDisplay() == eglDisplay &&
+                EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW) == eglSurface
             ) {
                 return true
             }
@@ -319,13 +719,20 @@ object Super8Mp4Encoder {
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_SEC)
                 }
 
-                val codec = createAvcEncoder(format) ?: return false
+                val codec = findAvcEncoder(
+                    format = format,
+                    requiredColorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+                    preferSoftware = preferSoftwareEncoder
+                ) ?: return false
                 encoder = codec
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 inputSurface = codec.createInputSurface()
                 codec.start()
 
-                muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
+                    setOrientationHint(0)
+                }
+                pendingOutputFormat = null
                 trackIndex = -1
                 muxerStarted = false
                 frameIndex = 0L
@@ -333,18 +740,9 @@ object Super8Mp4Encoder {
                 lastPtsUs = -1L
                 true
             } catch (t: Throwable) {
-                Log.e(TAG, "Failed to init MediaCodec/MediaMuxer", t)
+                Log.e(TAG, "Failed to init MediaCodec/MediaMuxer (preferSoftware=$preferSoftwareEncoder)", t)
                 false
             }
-        }
-
-        private fun createAvcEncoder(format: MediaFormat): MediaCodec? {
-            runCatching {
-                return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            }
-            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-            val codecName = list.findEncoderForFormat(format) ?: return null
-            return runCatching { MediaCodec.createByCodecName(codecName) }.getOrNull()
         }
 
         private fun initEgl(): Boolean {
@@ -355,6 +753,7 @@ object Super8Mp4Encoder {
 
                 val version = IntArray(2)
                 if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) return false
+                eglInitialized = true
 
                 val config = chooseEglConfig(withRecordableFlag = true)
                     ?: chooseEglConfig(withRecordableFlag = false)
@@ -379,7 +778,7 @@ object Super8Mp4Encoder {
                 initGlObjects()
                 true
             } catch (t: Throwable) {
-                Log.w(TAG, "EGL init failed, will use Surface.lockCanvas fallback", t)
+                Log.w(TAG, "EGL init failed, will fall back", t)
                 false
             }
         }
@@ -391,6 +790,7 @@ object Super8Mp4Encoder {
                     EGL14.EGL_GREEN_SIZE, 8,
                     EGL14.EGL_BLUE_SIZE, 8,
                     EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
                     EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
                     EGL_RECORDABLE_ANDROID, 1,
                     EGL14.EGL_NONE
@@ -401,6 +801,7 @@ object Super8Mp4Encoder {
                     EGL14.EGL_GREEN_SIZE, 8,
                     EGL14.EGL_BLUE_SIZE, 8,
                     EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
                     EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
                     EGL14.EGL_NONE
                 )
@@ -435,7 +836,7 @@ object Super8Mp4Encoder {
             baseTexHandle = GLES20.glGetAttribLocation(glBaseProgram, "aTexCoord")
             baseTexUniform = GLES20.glGetUniformLocation(glBaseProgram, "uTexture")
 
-            // Dual-texture Super 8 compositing shader: Luminance Mask sprocket + Overlay Blend
+            // Dual-texture Super 8 compositing shader: Luminance Mask (smoothstep 0.04..0.12) + Overlay Blend
             val overlayVertexShader = """
                 attribute vec4 aPosition;
                 attribute vec2 aBaseTexCoord;
@@ -473,7 +874,7 @@ object Super8Mp4Encoder {
                         step(0.5, baseColor)
                     );
 
-                    // 3. Campur tekstur overlay (uOverlayOpacity ~0.55f - 0.70f) lalu timpa lubang sprocket hitam solid
+                    // 3. Campur tekstur overlay lalu timpa lubang sprocket hitam solid
                     vec3 finalColor = mix(baseColor, blended, uOverlayOpacity);
                     gl_FragColor = vec4(finalColor * sprocketMask, 1.0);
                 }
@@ -577,80 +978,141 @@ object Super8Mp4Encoder {
         }
 
         private fun initOverlayDecoderSafely() {
-            val ctx = context ?: return
-            if (!ensureEglCurrent()) return
+            val ctx = context ?: run {
+                Log.e(OVERLAY_TAG, "Context is null; cannot open R.raw.super8_overlay")
+                return
+            }
+            if (!ensureEglCurrent()) {
+                Log.e(OVERLAY_TAG, "EGL context is not current; cannot initialize R.raw.super8_overlay decoder")
+                return
+            }
+
             var afd: AssetFileDescriptor? = null
             try {
-                val resId = ctx.resources.getIdentifier(OVERLAY_RESOURCE_NAME, "raw", ctx.packageName)
-                if (resId == 0) {
-                    Log.w(TAG, "Overlay asset res/raw/$OVERLAY_RESOURCE_NAME not found; encoding without overlay.")
+                try {
+                    afd = ctx.resources.openRawResourceFd(R.raw.super8_overlay)
+                    if (afd == null) {
+                        Log.e(OVERLAY_TAG, "openRawResourceFd(R.raw.super8_overlay) returned null")
+                        return
+                    }
+                } catch (e: Resources.NotFoundException) {
+                    Log.e(OVERLAY_TAG, "R.raw.super8_overlay resource not found", e)
+                    return
+                } catch (t: Throwable) {
+                    Log.e(OVERLAY_TAG, "Failed opening R.raw.super8_overlay", t)
                     return
                 }
-                afd = ctx.resources.openRawResourceFd(resId) ?: return
 
-                val extractor = MediaExtractor().apply {
-                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                val extractor = try {
+                    MediaExtractor().apply {
+                        setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    }
+                } catch (t: Throwable) {
+                    Log.e(OVERLAY_TAG, "MediaExtractor.setDataSource failed for R.raw.super8_overlay", t)
+                    releaseOverlayDecoder()
+                    return
                 }
                 overlayExtractor = extractor
 
                 var videoTrackIdx = -1
                 var videoFormat: MediaFormat? = null
-                for (i in 0 until extractor.trackCount) {
-                    val fmt = extractor.getTrackFormat(i)
-                    val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
-                    if (mime.startsWith("video/")) {
-                        videoTrackIdx = i
-                        videoFormat = fmt
-                        break
+                try {
+                    for (i in 0 until extractor.trackCount) {
+                        val fmt = extractor.getTrackFormat(i)
+                        val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                        if (mime.startsWith("video/")) {
+                            videoTrackIdx = i
+                            videoFormat = fmt
+                            break
+                        }
                     }
-                }
-                if (videoTrackIdx < 0 || videoFormat == null) {
-                    Log.w(TAG, "No video track in res/raw/$OVERLAY_RESOURCE_NAME; encoding without overlay.")
+                    if (videoTrackIdx < 0 || videoFormat == null) {
+                        Log.e(OVERLAY_TAG, "No video track found in R.raw.super8_overlay (trackCount=${extractor.trackCount})")
+                        releaseOverlayDecoder()
+                        return
+                    }
+                    extractor.selectTrack(videoTrackIdx)
+                } catch (t: Throwable) {
+                    Log.e(OVERLAY_TAG, "Failed selecting video track from MediaExtractor for R.raw.super8_overlay", t)
                     releaseOverlayDecoder()
                     return
                 }
 
-                extractor.selectTrack(videoTrackIdx)
                 val mime = videoFormat.getString(MediaFormat.KEY_MIME) ?: "video/avc"
+                val st: SurfaceTexture
+                val surf: Surface
+                try {
+                    val thread = HandlerThread("Super8OverlayFrameSync").apply { start() }
+                    overlayHandlerThread = thread
+                    val handler = Handler(thread.looper)
 
-                val thread = HandlerThread("Super8OverlayFrameSync").apply { start() }
-                overlayHandlerThread = thread
-                val handler = Handler(thread.looper)
-
-                val st = SurfaceTexture(glOverlayTextureId).apply {
-                    setOnFrameAvailableListener({
-                        synchronized(overlayFrameLock) {
-                            overlayNewFrameAvailable = true
-                            overlayFrameLock.notifyAll()
-                        }
-                    }, handler)
+                    st = SurfaceTexture(glOverlayTextureId).apply {
+                        setOnFrameAvailableListener({
+                            synchronized(overlayFrameLock) {
+                                overlayNewFrameAvailable = true
+                                overlayFrameLock.notifyAll()
+                            }
+                        }, handler)
+                    }
+                    overlaySurfaceTexture = st
+                    surf = Surface(st)
+                    overlaySurface = surf
+                } catch (t: Throwable) {
+                    Log.e(OVERLAY_TAG, "Failed creating SurfaceTexture/Surface for R.raw.super8_overlay", t)
+                    releaseOverlayDecoder()
+                    return
                 }
-                overlaySurfaceTexture = st
-                val surf = Surface(st)
-                overlaySurface = surf
 
-                val decoder = MediaCodec.createDecoderByType(mime)
-                overlayDecoder = decoder
-                decoder.configure(videoFormat, surf, null, 0)
-                decoder.start()
+                val startedDecoder = try {
+                    val primary = MediaCodec.createDecoderByType(mime)
+                    primary.configure(videoFormat, surf, null, 0)
+                    primary.start()
+                    primary
+                } catch (primaryErr: Throwable) {
+                    Log.e(OVERLAY_TAG, "Primary MediaCodec decoder failed for R.raw.super8_overlay ($mime); trying software decoder", primaryErr)
+                    try {
+                        val swDecoder = findSoftwareVideoDecoder(mime)
+                        if (swDecoder == null) {
+                            Log.e(OVERLAY_TAG, "No software decoder available for $mime")
+                            releaseOverlayDecoder()
+                            return
+                        }
+                        swDecoder.configure(videoFormat, surf, null, 0)
+                        swDecoder.start()
+                        swDecoder
+                    } catch (swErr: Throwable) {
+                        Log.e(OVERLAY_TAG, "Software MediaCodec decoder failed for R.raw.super8_overlay ($mime)", swErr)
+                        releaseOverlayDecoder()
+                        return
+                    }
+                }
 
+                overlayDecoder = startedDecoder
                 overlayInputEos = false
                 overlayFrameReady = false
+                overlayConsecutiveTimeouts = 0
                 overlayDecoderActive = true
             } catch (t: Throwable) {
-                Log.w(TAG, "Overlay decoder init failed; falling back to base encoding without overlay", t)
+                Log.e(OVERLAY_TAG, "Unexpected error initializing R.raw.super8_overlay decoder", t)
                 releaseOverlayDecoder()
             } finally {
-                runCatching { afd?.close() }
+                try {
+                    afd?.close()
+                } catch (t: Throwable) {
+                    Log.e(OVERLAY_TAG, "Failed closing AssetFileDescriptor for R.raw.super8_overlay", t)
+                }
             }
         }
 
         /**
-         * Decodes the next video frame from res/raw/super8_overlay.mp4 onto overlaySurfaceTexture,
+         * Decodes the next video frame from R.raw.super8_overlay onto overlaySurfaceTexture,
          * seamlessly looping back to 0 when BUFFER_FLAG_END_OF_STREAM is reached.
          */
         private fun advanceOverlayFrame(): Boolean {
-            if (!ensureEglCurrent()) return false
+            if (!ensureEglCurrent()) {
+                Log.e(OVERLAY_TAG, "EGL context invalid before decoding R.raw.super8_overlay frame")
+                return false
+            }
             val extractor = overlayExtractor ?: return false
             val decoder = overlayDecoder ?: return false
             val st = overlaySurfaceTexture ?: return false
@@ -658,10 +1120,12 @@ object Super8Mp4Encoder {
             return try {
                 var decodedOne = false
                 var attempts = 0
-                while (!decodedOne && attempts < 140) {
+                val budgetMs = if (!overlayFrameReady) 500L else 90L
+                val deadlineMs = System.currentTimeMillis() + budgetMs
+                while (!decodedOne && attempts < 60 && System.currentTimeMillis() < deadlineMs) {
                     attempts++
                     if (!overlayInputEos) {
-                        val inIdx = decoder.dequeueInputBuffer(10_000L)
+                        val inIdx = decoder.dequeueInputBuffer(2_000L)
                         if (inIdx >= 0) {
                             val inBuf = decoder.getInputBuffer(inIdx)
                             val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
@@ -683,7 +1147,7 @@ object Super8Mp4Encoder {
                         }
                     }
 
-                    val outIdx = decoder.dequeueOutputBuffer(overlayBufferInfo, 10_000L)
+                    val outIdx = decoder.dequeueOutputBuffer(overlayBufferInfo, 5_000L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
@@ -702,12 +1166,16 @@ object Super8Mp4Encoder {
                                     st.updateTexImage()
                                     st.getTransformMatrix(overlayTexMatrix)
                                     overlayFrameReady = true
+                                    overlayConsecutiveTimeouts = 0
                                     decodedOne = true
+                                } else {
+                                    Log.e(OVERLAY_TAG, "Timed out waiting for SurfaceTexture frame from R.raw.super8_overlay")
+                                    break
                                 }
                             }
 
                             if (isEos) {
-                                // Seamless loop back to start of super8_overlay.mp4
+                                // Seamless loop back to start of R.raw.super8_overlay
                                 extractor.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                                 decoder.flush()
                                 overlayInputEos = false
@@ -715,9 +1183,17 @@ object Super8Mp4Encoder {
                         }
                     }
                 }
+                if (!decodedOne) {
+                    overlayConsecutiveTimeouts++
+                    if (overlayConsecutiveTimeouts >= 3) {
+                        Log.e(OVERLAY_TAG, "Overlay decoder timed out 3 consecutive times; disabling R.raw.super8_overlay for remaining frames")
+                        releaseOverlayDecoder()
+                        return false
+                    }
+                }
                 overlayFrameReady
             } catch (t: Throwable) {
-                Log.w(TAG, "Overlay decode step failed; falling back to base encoding", t)
+                Log.e(OVERLAY_TAG, "Overlay decode step failed for R.raw.super8_overlay", t)
                 releaseOverlayDecoder()
                 false
             }
@@ -725,7 +1201,7 @@ object Super8Mp4Encoder {
 
         private fun awaitOverlaySurfaceTexture(): Boolean {
             synchronized(overlayFrameLock) {
-                val deadline = System.currentTimeMillis() + 350L
+                val deadline = System.currentTimeMillis() + 180L
                 while (!overlayNewFrameAvailable) {
                     val remaining = deadline - System.currentTimeMillis()
                     if (remaining <= 0L) return false
@@ -800,28 +1276,36 @@ object Super8Mp4Encoder {
         private fun drainEncoder(enc: MediaCodec, endOfStream: Boolean) {
             val mux = muxer ?: return
             var tryAgainLoops = 0
+            val maxTryAgainLoops = if (writtenSamples == 0L) 60 else 150
             while (true) {
-                val outputIndex = enc.dequeueOutputBuffer(bufferInfo, 10_000L)
+                val outputIndex = enc.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
                 when {
                     outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         if (!endOfStream) break
                         tryAgainLoops++
-                        if (tryAgainLoops > 250) break
+                        if (tryAgainLoops > maxTryAgainLoops) break
                     }
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        // Defer muxer.addTrack + muxer.start until the first non-empty encoded sample arrives
+                        // so MPEG4Writer never logs "Stop() called but track is not started or stopped" if 0 samples emit.
                         if (!muxerStarted) {
-                            trackIndex = mux.addTrack(enc.outputFormat)
-                            mux.start()
-                            muxerStarted = true
+                            pendingOutputFormat = enc.outputFormat
                         }
                     }
                     outputIndex >= 0 -> {
+                        tryAgainLoops = 0
                         val encodedData = enc.getOutputBuffer(outputIndex)
                         if (encodedData != null) {
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 bufferInfo.size = 0
                             }
-                            if (bufferInfo.size > 0 && muxerStarted) {
+                            if (bufferInfo.size > 0) {
+                                if (!muxerStarted) {
+                                    val fmt = pendingOutputFormat ?: enc.outputFormat
+                                    trackIndex = mux.addTrack(fmt)
+                                    mux.start()
+                                    muxerStarted = true
+                                }
                                 encodedData.position(bufferInfo.offset)
                                 encodedData.limit(bufferInfo.offset + bufferInfo.size)
                                 if (useCanvasFallback) {
@@ -848,77 +1332,94 @@ object Super8Mp4Encoder {
             overlayDecoderActive = false
             overlayFrameReady = false
             overlayInputEos = false
-            runCatching {
+            try {
                 overlaySurfaceTexture?.setOnFrameAvailableListener(null)
+            } catch (t: Throwable) {
+                Log.e(OVERLAY_TAG, "Failed clearing SurfaceTexture frame listener", t)
             }
-            runCatching {
+            try {
                 overlayDecoder?.stop()
+            } catch (t: Throwable) {
+                Log.e(OVERLAY_TAG, "Failed stopping overlay MediaCodec decoder", t)
             }
-            runCatching {
+            try {
                 overlayDecoder?.release()
+            } catch (t: Throwable) {
+                Log.e(OVERLAY_TAG, "Failed releasing overlay MediaCodec decoder", t)
             }
             overlayDecoder = null
-            runCatching {
+            try {
                 overlayExtractor?.release()
+            } catch (t: Throwable) {
+                Log.e(OVERLAY_TAG, "Failed releasing overlay MediaExtractor", t)
             }
             overlayExtractor = null
-            runCatching {
+            try {
                 overlaySurface?.release()
+            } catch (t: Throwable) {
+                Log.e(OVERLAY_TAG, "Failed releasing overlay Surface", t)
             }
             overlaySurface = null
-            runCatching {
+            try {
                 overlaySurfaceTexture?.release()
+            } catch (t: Throwable) {
+                Log.e(OVERLAY_TAG, "Failed releasing overlay SurfaceTexture", t)
             }
             overlaySurfaceTexture = null
-            runCatching {
+            try {
                 overlayHandlerThread?.quitSafely()
+            } catch (t: Throwable) {
+                Log.e(OVERLAY_TAG, "Failed stopping overlay HandlerThread", t)
             }
             overlayHandlerThread = null
         }
 
         private fun releaseInternal() {
             // Release SurfaceTexture while EGL context is still valid on this thread
-            if (eglDisplay !== EGL14.EGL_NO_DISPLAY) {
+            if (eglDisplay !== EGL14.EGL_NO_DISPLAY && eglInitialized) {
                 runCatching { ensureEglCurrent() }
             }
             releaseOverlayDecoder()
 
             if (eglDisplay !== EGL14.EGL_NO_DISPLAY) {
                 runCatching {
-                    ensureEglCurrent()
-                    if (glBaseTextureId != 0) {
-                        GLES20.glDeleteTextures(1, intArrayOf(glBaseTextureId), 0)
-                        glBaseTextureId = 0
+                    if (eglInitialized) {
+                        ensureEglCurrent()
+                        if (glBaseTextureId != 0) {
+                            GLES20.glDeleteTextures(1, intArrayOf(glBaseTextureId), 0)
+                            glBaseTextureId = 0
+                        }
+                        if (glOverlayTextureId != 0) {
+                            GLES20.glDeleteTextures(1, intArrayOf(glOverlayTextureId), 0)
+                            glOverlayTextureId = 0
+                        }
+                        if (glBaseProgram != 0) {
+                            GLES20.glDeleteProgram(glBaseProgram)
+                            glBaseProgram = 0
+                        }
+                        if (glOverlayProgram != 0) {
+                            GLES20.glDeleteProgram(glOverlayProgram)
+                            glOverlayProgram = 0
+                        }
+                        EGL14.eglMakeCurrent(
+                            eglDisplay,
+                            EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_CONTEXT
+                        )
+                        if (eglSurface !== EGL14.EGL_NO_SURFACE) {
+                            EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                            eglSurface = EGL14.EGL_NO_SURFACE
+                        }
+                        if (eglContext !== EGL14.EGL_NO_CONTEXT) {
+                            EGL14.eglDestroyContext(eglDisplay, eglContext)
+                            eglContext = EGL14.EGL_NO_CONTEXT
+                        }
+                        EGL14.eglTerminate(eglDisplay)
                     }
-                    if (glOverlayTextureId != 0) {
-                        GLES20.glDeleteTextures(1, intArrayOf(glOverlayTextureId), 0)
-                        glOverlayTextureId = 0
-                    }
-                    if (glBaseProgram != 0) {
-                        GLES20.glDeleteProgram(glBaseProgram)
-                        glBaseProgram = 0
-                    }
-                    if (glOverlayProgram != 0) {
-                        GLES20.glDeleteProgram(glOverlayProgram)
-                        glOverlayProgram = 0
-                    }
-                    EGL14.eglMakeCurrent(
-                        eglDisplay,
-                        EGL14.EGL_NO_SURFACE,
-                        EGL14.EGL_NO_SURFACE,
-                        EGL14.EGL_NO_CONTEXT
-                    )
-                    if (eglSurface !== EGL14.EGL_NO_SURFACE) {
-                        EGL14.eglDestroySurface(eglDisplay, eglSurface)
-                        eglSurface = EGL14.EGL_NO_SURFACE
-                    }
-                    if (eglContext !== EGL14.EGL_NO_CONTEXT) {
-                        EGL14.eglDestroyContext(eglDisplay, eglContext)
-                        eglContext = EGL14.EGL_NO_CONTEXT
-                    }
-                    EGL14.eglTerminate(eglDisplay)
                 }
                 eglDisplay = EGL14.EGL_NO_DISPLAY
+                eglInitialized = false
             }
             runCatching {
                 encoder?.stop()
@@ -932,13 +1433,17 @@ object Super8Mp4Encoder {
             }
             inputSurface = null
             runCatching {
-                if (muxerStarted) muxer?.stop()
+                if (muxerStarted && writtenSamples > 0L) {
+                    muxer?.stop()
+                }
             }
             runCatching {
                 muxer?.release()
             }
             muxer = null
             muxerStarted = false
+            pendingOutputFormat = null
+            trackIndex = -1
         }
     }
 }

@@ -322,25 +322,54 @@ object FilmPipelineEngine {
     }
 
     /**
-     * Grades one Super 8 frame for VID 8 (4:3, warm Super 8 stock, gate flicker, moving grain & overlays)
-     * without borders so adjacent frames can be composited into the 3-frame Super 8 strip.
+     * Grades one Super 8 frame for VID 8 locked to 1280x720 (16:9 landscape) with warm Super 8 stock,
+     * subtle exposure flicker, and film grain. Procedural borders/sprockets/optical overlays are skipped
+     * whenever res/raw/super8_overlay.mp4 video overlay mode is active.
      */
-    fun processSuper8GradedFrame(rawFrame: Bitmap, frameIndex: Int): Bitmap {
+    fun processSuper8GradedFrame(
+        rawFrame: Bitmap,
+        frameIndex: Int,
+        includeProceduralOverlays: Boolean = false
+    ): Bitmap {
         val spec = com.example.model.CameraCatalog.byId("vid-8")
         val profile = FilmStockProfiles.get(spec.filterPreset)
         val rng = Random(frameIndex * 997L + 13L)
         val flickerEv = (rng.nextFloat() - 0.5f) * 0.22f
-        val cropped = cropToAspectAndScale(rawFrame, AspectRatioOption.RATIO_4_3.ratio, 480)
+        val cropped = cropToAspectAndScale(
+            rawFrame,
+            AspectRatioOption.RATIO_16_9.ratio,
+            Super8Mp4Encoder.OUTPUT_WIDTH
+        )
+        val normalized = if (
+            cropped.width != Super8Mp4Encoder.OUTPUT_WIDTH ||
+            cropped.height != Super8Mp4Encoder.OUTPUT_HEIGHT
+        ) {
+            val scaled = Bitmap.createScaledBitmap(
+                cropped,
+                Super8Mp4Encoder.OUTPUT_WIDTH,
+                Super8Mp4Encoder.OUTPUT_HEIGHT,
+                true
+            )
+            if (scaled !== cropped && cropped !== rawFrame) cropped.recycle()
+            scaled
+        } else {
+            cropped
+        }
         val seed = frameIndex * 313L + System.nanoTime()
         val graded = FilmEffects.applyCurvesAndGrain(
-            src = cropped,
+            src = normalized,
             profile = profile,
             evStep = flickerEv,
             flashStrength = 0f,
             colorFlashGel = ColorFlashGel.NONE,
             seed = seed
         )
-        return FilmEffects.applyOpticalOverlays(graded, profile, seed)
+        if (graded !== normalized && normalized !== rawFrame) normalized.recycle()
+        return if (includeProceduralOverlays) {
+            FilmEffects.applyOpticalOverlays(graded, profile, seed)
+        } else {
+            graded
+        }
     }
 
     fun composeSuper8StripFrame(

@@ -55,7 +55,10 @@ class ExampleUnitTest {
         assertTrue(vid8.isVideoCamera)
         assertTrue(CameraCategory.VIDEO in vid8.categories)
         assertTrue(vid8.description.contains("15s"))
+        assertEquals(listOf(AspectRatioOption.RATIO_16_9), vid8.ratios)
         assertEquals(18, com.example.model.CameraControlState("vid-8").super8Fps)
+        assertEquals(1280, com.example.film.Super8Mp4Encoder.OUTPUT_WIDTH)
+        assertEquals(720, com.example.film.Super8Mp4Encoder.OUTPUT_HEIGHT)
 
         val swirly2 = CameraCatalog.byId("swirly-2")
         assertTrue(swirly2.supportsSwirlyLightbox)

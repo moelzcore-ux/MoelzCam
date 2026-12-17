@@ -320,7 +320,11 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
         if (_super8RecordingSeconds.value == null) return
         if (super8Frames.size >= 380) return // max ~15s at up to 24 fps
         val job = viewModelScope.async(Dispatchers.Default) {
-            val scaled = FilmPipelineEngine.cropToAspectAndScale(frame, 4f / 3f, 480)
+            val scaled = FilmPipelineEngine.cropToAspectAndScale(
+                frame,
+                16f / 9f,
+                Super8Mp4Encoder.OUTPUT_WIDTH
+            )
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
             if (scaled !== frame) scaled.recycle()
@@ -348,6 +352,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                 val id = UUID.randomUUID().toString()
                 val now = System.currentTimeMillis()
                 val mp4File = MediaStoreExporter.getVideoAppFile(getApplication(), "vid8_${id}.mp4")
+                val useOverlayVideo = Super8Mp4Encoder.hasOverlayAsset(getApplication())
                 val (savedPaths, mp4Ready) = withContext(Dispatchers.Default) {
                     val compressed = pendingFrames.awaitAll()
                     val gradedAt: (Int) -> Bitmap? = { idx ->
@@ -355,7 +360,11 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                             val bytes = compressed[idx]
                             val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                             raw?.let {
-                                val graded = FilmPipelineEngine.processSuper8GradedFrame(it, idx)
+                                val graded = FilmPipelineEngine.processSuper8GradedFrame(
+                                    rawFrame = it,
+                                    frameIndex = idx,
+                                    includeProceduralOverlays = !useOverlayVideo
+                                )
                                 it.recycle()
                                 graded
                             }
@@ -365,20 +374,16 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                     val paths = ArrayList<String>(compressed.size)
                     var prevGraded: Bitmap? = null
                     var currGraded: Bitmap? = gradedAt(0)
-                    var nextGraded: Bitmap? = gradedAt(1)
+                    var nextGraded: Bitmap? = if (useOverlayVideo) null else gradedAt(1)
 
                     var mp4Writer: Super8Mp4Encoder.Writer? = null
                     var writerStarted = false
 
                     if (currGraded != null) {
-                        val targetW = Super8Mp4Encoder.alignDimension16(maxOf(currGraded.width, 640))
-                        val targetH = Super8Mp4Encoder.alignDimension16(
-                            (targetW * currGraded.height.toFloat() / currGraded.width.toFloat()).toInt()
-                        )
                         val w = Super8Mp4Encoder.Writer(
                             outputFile = mp4File,
-                            width = targetW,
-                            height = targetH,
+                            width = Super8Mp4Encoder.OUTPUT_WIDTH,
+                            height = Super8Mp4Encoder.OUTPUT_HEIGHT,
                             fps = fps,
                             context = getApplication()
                         )
@@ -393,33 +398,53 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                         for (idx in compressed.indices) {
                             val curr = currGraded
                             if (curr != null) {
-                                val composed = FilmPipelineEngine.composeSuper8StripFrame(
-                                    currentGraded = curr,
-                                    prevGraded = prevGraded,
-                                    nextGraded = nextGraded,
-                                    frameIndex = idx
-                                )
+                                val outputFrame = if (useOverlayVideo) {
+                                    // Video overlay mode active: keep frame clean without procedural borders/sprockets
+                                    curr
+                                } else {
+                                    FilmPipelineEngine.composeSuper8StripFrame(
+                                        currentGraded = curr,
+                                        prevGraded = prevGraded,
+                                        nextGraded = nextGraded,
+                                        frameIndex = idx
+                                    )
+                                }
                                 if (writerStarted) {
-                                    mp4Writer?.writeFrame(composed)
+                                    mp4Writer?.writeFrame(outputFrame)
                                     if (compressed.size == 1) {
-                                        mp4Writer?.writeFrame(composed)
+                                        mp4Writer?.writeFrame(outputFrame)
                                     }
                                 }
                                 val file = MediaStoreExporter.saveBitmapToAppStorage(
                                     getApplication(),
-                                    composed,
+                                    outputFrame,
                                     "vid8_${id}_$idx.jpg"
                                 )
-                                composed.recycle()
+                                if (outputFrame !== curr) {
+                                    outputFrame.recycle()
+                                }
                                 paths.add(file.absolutePath)
                             }
-                            prevGraded?.recycle()
-                            prevGraded = currGraded
-                            currGraded = nextGraded
-                            nextGraded = gradedAt(idx + 2)
+                            if (useOverlayVideo) {
+                                currGraded?.recycle()
+                                currGraded = gradedAt(idx + 1)
+                            } else {
+                                prevGraded?.recycle()
+                                prevGraded = currGraded
+                                currGraded = nextGraded
+                                nextGraded = gradedAt(idx + 2)
+                            }
                         }
-                        val mp4Ok = if (writerStarted) (mp4Writer?.finish() == true) else false
+                        var mp4Ok = if (writerStarted) (mp4Writer?.finish() == true) else false
                         completedEncoding = true
+                        if (!mp4Ok && paths.isNotEmpty()) {
+                            mp4Ok = Super8Mp4Encoder.encodeFromJpegFilesFallback(
+                                framePaths = paths,
+                                outputFile = mp4File,
+                                fps = fps,
+                                context = getApplication()
+                            )
+                        }
                         paths to mp4Ok
                     } finally {
                         prevGraded?.recycle()
@@ -444,7 +469,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                     isVideo = true,
                     videoFramePaths = savedPaths,
                     supportsLightbox = false,
-                    ratioLabel = "SUPER 8 • $fps FPS"
+                    ratioLabel = "SUPER 8 16:9 • $fps FPS"
                 )
                 photoDao.upsert(PhotoEntity.fromDomain(photo))
                 _toastMessage.value = "VID 8 reel developing (${savedPaths.size} frames @ $fps fps)"
