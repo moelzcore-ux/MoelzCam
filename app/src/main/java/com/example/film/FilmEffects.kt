@@ -122,6 +122,21 @@ object FilmEffects {
                     val mixed = lin * 0.56f + smooth * 0.30f + toe * 0.14f
                     mixed.coerceIn(0f, 1f)
                 }
+                profile.portra400PastelDaylight -> {
+                    // Airy Portra 400 medium format curve: creamy shoulder highlight roll-off + luminous midtones
+                    val k = 2.8f
+                    val denom = (1f - exp(-k.toDouble())).toFloat()
+                    val shoulder = if (clamped > 0.56f) {
+                        val u = ((clamped - 0.56f) / 0.94f).coerceIn(0f, 1f)
+                        0.56f + 0.44f * ((1f - exp((-u * k).toDouble()).toFloat()) / denom)
+                    } else {
+                        clamped
+                    }
+                    val t = shoulder.coerceIn(0f, 1f)
+                    val airyLin = ((t - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+                    val midLift = 0.032f * sin(t * PI).toFloat()
+                    (airyLin + midLift).coerceIn(0f, 1f)
+                }
                 else -> ((shouldered - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
             }
             val lifted = (lift + sCurve * (255f - lift)).coerceIn(0f, 255f)
@@ -225,6 +240,40 @@ object FilmEffects {
                             b = (b * (1f - 0.03f * greenExcess) + 5f * greenExcess).toInt().coerceIn(0, 255)
                         }
                     }
+                    if (profile.portra400PastelDaylight) {
+                        // Selective pastel daylight grading:
+                        // 1. Preserve & enrich warm reds/oranges/terracotta & skin tones
+                        if (r > b + 10 && r >= g - 4) {
+                            val warmDom = ((r - b) / 110f).coerceIn(0f, 1f)
+                            r = (r + 12f * warmDom).toInt().coerceIn(0, 255)
+                            g = (g + 4f * warmDom).toInt().coerceIn(0, 255)
+                            b = (b - 5f * warmDom).toInt().coerceIn(0, 255)
+                        } else if (b > r + 8 && b >= g - 8) {
+                            // 2. Soft muted sky-blue / cool-greyish blue
+                            val blueDom = ((b - r) / 115f).coerceIn(0f, 1f)
+                            val lumSky = 0.299f * r + 0.587f * g + 0.114f * b
+                            val desatMix = 0.24f * blueDom
+                            r = (r * (1f - desatMix) + lumSky * desatMix + 4f * blueDom).toInt().coerceIn(0, 255)
+                            g = (g * (1f - desatMix * 0.6f) + lumSky * (desatMix * 0.6f) + 6f * blueDom).toInt().coerceIn(0, 255)
+                            b = (b * (1f - desatMix * 0.45f) + lumSky * (desatMix * 0.45f) + 3f * blueDom).toInt().coerceIn(0, 255)
+                        } else if (g > r + 6 && g > b + 4) {
+                            // 3. Soft airy pastel sage / mint greens (avoid harsh dark or neon greens)
+                            val greenDom = ((g - max(r, b)) / 95f).coerceIn(0f, 1f)
+                            r = (r + 12f * greenDom).toInt().coerceIn(0, 255)
+                            g = (g + 4f * greenDom).toInt().coerceIn(0, 255)
+                            b = (b + 10f * greenDom).toInt().coerceIn(0, 255)
+                        }
+
+                        // 4. Subtle warm peach/cream midtone & highlight lift
+                        val lumP = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                        if (lumP > 0.28f) {
+                            val peachWeight = ((lumP - 0.28f) / 0.72f).coerceIn(0f, 1f) *
+                                (1f - 0.35f * (lumP - 0.65f).coerceAtLeast(0f))
+                            r = (r + 5f * peachWeight).toInt().coerceIn(0, 255)
+                            g = (g + 2f * peachWeight).toInt().coerceIn(0, 255)
+                            b = (b - 2f * peachWeight).toInt().coerceIn(0, 255)
+                        }
+                    }
                     if (profile.yellowBoost != 1f && r > b && g > b) {
                         val boost = (profile.yellowBoost - 1f) * 0.45f
                         r = (r + r * boost).toInt().coerceIn(0, 255)
@@ -256,13 +305,22 @@ object FilmEffects {
 
                 // Luminance-weighted organic film grain
                 val lumNorm = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
-                val midtoneWeight = if (profile.sun400DaylightNegative) {
-                    // Keep organic fine-medium grain visible across bright daylight skies and midtones
-                    val peak = 4f * lumNorm * (1f - lumNorm)
-                    val skyBoost = if (lumNorm in 0.45f..0.86f) 0.22f else 0f
-                    (0.32f + 0.68f * peak + skyBoost).coerceIn(0.32f, 1.0f)
-                } else {
-                    (4f * lumNorm * (1f - lumNorm)).coerceIn(0.25f, 1.0f)
+                val midtoneWeight = when {
+                    profile.sun400DaylightNegative -> {
+                        // Keep organic fine-medium grain visible across bright daylight skies and midtones
+                        val peak = 4f * lumNorm * (1f - lumNorm)
+                        val skyBoost = if (lumNorm in 0.45f..0.86f) 0.22f else 0f
+                        (0.32f + 0.68f * peak + skyBoost).coerceIn(0.32f, 1.0f)
+                    }
+                    profile.portra400PastelDaylight -> {
+                        // Very fine organic medium-format grain gently visible in sky and midtones
+                        val peak = 4f * lumNorm * (1f - lumNorm)
+                        val skyPresence = if (lumNorm in 0.42f..0.88f) 0.25f else 0f
+                        (0.12f + 0.76f * peak + skyPresence).coerceIn(0.12f, 0.95f)
+                    }
+                    else -> {
+                        (4f * lumNorm * (1f - lumNorm)).coerceIn(0.25f, 1.0f)
+                    }
                 }
                 val rawNoise = (rng.nextFloat() + rng.nextFloat() - 1f) // triangular ~Gaussian
                 val n = if (profile.grainCoarse) {

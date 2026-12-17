@@ -51,7 +51,8 @@ data class FilmStockProfile(
     val cinemaVision500T: Boolean = false,
     val halationBloom: Float = 0f,
     val sun400DaylightNegative: Boolean = false,
-    val edgeSoftnessAmount: Float = 0f
+    val edgeSoftnessAmount: Float = 0f,
+    val portra400PastelDaylight: Boolean = false
 )
 
 data class FilmRollSpec(
@@ -106,18 +107,29 @@ object FilmStockProfiles {
             halationBloom = 0.44f
         )
 
+        // 67 (Classic 6x7 Medium Format) — Kodak Portra 400 pastel daylight calibration
         FilmPresetId.MEDIUM_FORMAT_CLEAN -> FilmStockProfile(
             presetId = id,
-            contrast = 1.09f,
-            saturation = 1.05f,
-            highlightRolloff = 0.10f,
-            warmth = 0.02f,
-            grainAmount = 0.08f,
-            dustCount = 3,
+            contrast = 0.94f,
+            saturation = 0.86f,
+            shadowLift = 0.048f,
+            highlightRolloff = 0.24f,
+            warmth = 0.04f,
+            tintMagentaGreen = -0.02f,
+            shadowTintColor = rgbInt(32, 31, 30),
+            shadowTintStrength = 0.10f,
+            highlightTintColor = rgbInt(255, 232, 214),
+            highlightTintStrength = 0.14f,
+            redBoost = 1.03f,
+            yellowBoost = 1.02f,
+            grainAmount = 0.075f,
+            grainCoarse = false,
+            dustCount = 1,
             scratchCount = 0,
-            lightLeakChance = 0.05f,
+            lightLeakChance = 0.0f,
             vignetteShape = VignetteShape.SOFT_ROUND,
-            vignetteStrength = 0.18f
+            vignetteStrength = 0.10f,
+            portra400PastelDaylight = true
         )
 
         FilmPresetId.FUJIFILM_COOL_PRO -> FilmStockProfile(

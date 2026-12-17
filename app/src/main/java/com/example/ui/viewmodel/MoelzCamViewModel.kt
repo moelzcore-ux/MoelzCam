@@ -375,14 +375,21 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                         val targetH = Super8Mp4Encoder.alignDimension16(
                             (targetW * currGraded.height.toFloat() / currGraded.width.toFloat()).toInt()
                         )
-                        val w = Super8Mp4Encoder.Writer(mp4File, width = targetW, height = targetH, fps = fps)
+                        val w = Super8Mp4Encoder.Writer(
+                            outputFile = mp4File,
+                            width = targetW,
+                            height = targetH,
+                            fps = fps,
+                            context = getApplication()
+                        )
                         if (w.start()) {
                             mp4Writer = w
                             writerStarted = true
                         }
                     }
 
-                    try {
+                    var completedEncoding = false
+                    val (pathsResult, mp4OkResult) = try {
                         for (idx in compressed.indices) {
                             val curr = currGraded
                             if (curr != null) {
@@ -411,13 +418,18 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                             currGraded = nextGraded
                             nextGraded = gradedAt(idx + 2)
                         }
+                        val mp4Ok = if (writerStarted) (mp4Writer?.finish() == true) else false
+                        completedEncoding = true
+                        paths to mp4Ok
                     } finally {
                         prevGraded?.recycle()
                         currGraded?.recycle()
                         nextGraded?.recycle()
+                        if (!completedEncoding && writerStarted) {
+                            mp4Writer?.abort()
+                        }
                     }
-                    val mp4Ok = if (writerStarted) (mp4Writer?.finish() == true) else false
-                    paths to mp4Ok
+                    pathsResult to mp4OkResult
                 }
                 if (savedPaths.isEmpty()) return@launch
                 val photo = CapturedPhoto(
@@ -570,7 +582,12 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
         if (photo.videoFramePaths.isEmpty()) return null
         val fps = if (photo.ratioLabel.contains("24")) 24 else 18
         val encoded = withContext(Dispatchers.Default) {
-            Super8Mp4Encoder.encodeFromJpegFiles(photo.videoFramePaths, fallbackFile, fps)
+            Super8Mp4Encoder.encodeFromJpegFiles(
+                framePaths = photo.videoFramePaths,
+                outputFile = fallbackFile,
+                fps = fps,
+                context = getApplication()
+            )
         }
         if (!encoded) return null
         photoDao.upsert(PhotoEntity.fromDomain(photo.copy(originalSourcePath = fallbackFile.absolutePath)))
