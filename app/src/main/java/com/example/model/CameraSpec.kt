@@ -28,7 +28,9 @@ enum class FilmPresetId {
     LOMO_SUPERSAMPLER,
     SWIRLY_BOKEH_50MM,
     FR2_DISPOSABLE_FLASH,
-    SUPER8_WARM_GRAIN
+    SUPER8_WARM_GRAIN,
+    GR_D_POS,
+    GR_D_HCBW
 }
 
 enum class CameraControlType {

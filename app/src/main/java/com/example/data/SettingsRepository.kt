@@ -22,7 +22,11 @@ class SettingsRepository(private val context: Context) {
 
     val activeCameraId: Flow<String> = context.settingsDataStore.data.map { prefs ->
         val id = prefs[activeCameraKey] ?: CameraCatalog.cameras.first().id
-        if (CameraCatalog.cameras.any { it.id == id }) id else CameraCatalog.cameras.first().id
+        if (CameraCatalog.cameras.any { it.id == id } || id.startsWith("custom_")) {
+            id
+        } else {
+            CameraCatalog.cameras.first().id
+        }
     }
 
     val favoriteCameraIds: Flow<Set<String>> = context.settingsDataStore.data.map { prefs ->
@@ -48,10 +52,18 @@ class SettingsRepository(private val context: Context) {
 
     fun observeAllControls(): Flow<Map<String, CameraControlState>> =
         context.settingsDataStore.data.map { prefs ->
-            CameraCatalog.cameras.associate { spec ->
+            val map = LinkedHashMap<String, CameraControlState>()
+            CameraCatalog.cameras.forEach { spec ->
                 val raw = prefs[stringPreferencesKey("ctrl_${spec.id}")]
-                spec.id to decode(spec.id, raw)
+                map[spec.id] = decode(spec.id, raw)
             }
+            prefs.asMap().forEach { (key, value) ->
+                if (key.name.startsWith("ctrl_custom_") && value is String) {
+                    val camId = key.name.removePrefix("ctrl_")
+                    map[camId] = decode(camId, value)
+                }
+            }
+            map
         }
 
     suspend fun saveControls(state: CameraControlState) {
@@ -85,9 +97,10 @@ class SettingsRepository(private val context: Context) {
     ).joinToString("|")
 
     private fun decode(cameraId: String, raw: String?): CameraControlState {
-        if (raw.isNullOrBlank()) return CameraControlState(cameraId = cameraId)
+        val defaultRoll = if (cameraId == "gr-d") "pos" else "xpro_slide"
+        if (raw.isNullOrBlank()) return CameraControlState(cameraId = cameraId, filmRollId = defaultRoll)
         val p = raw.split("|")
-        if (p.size < 18) return CameraControlState(cameraId = cameraId)
+        if (p.size < 18) return CameraControlState(cameraId = cameraId, filmRollId = defaultRoll)
         return runCatching {
             CameraControlState(
                 cameraId = cameraId,
@@ -111,8 +124,8 @@ class SettingsRepository(private val context: Context) {
                 filmAdvanceCount = p[17].toInt(),
                 swirlyBokehEnabled = p.getOrNull(18)?.toBooleanStrictOrNull() ?: false,
                 super8Fps = p.getOrNull(19)?.toIntOrNull()?.let { if (it == 24) 24 else 18 } ?: 18,
-                filmRollId = p.getOrNull(20)?.takeIf { it.isNotBlank() } ?: "xpro_slide"
+                filmRollId = p.getOrNull(20)?.takeIf { it.isNotBlank() } ?: defaultRoll
             )
-        }.getOrDefault(CameraControlState(cameraId = cameraId))
+        }.getOrDefault(CameraControlState(cameraId = cameraId, filmRollId = defaultRoll))
     }
 }

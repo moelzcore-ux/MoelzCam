@@ -206,13 +206,37 @@ fun CameraBodyThumbnail(
                 drawRect(Color(0xFFE0E0DC), Offset(w * 0.72f, h * 0.28f), Size(w * 0.14f, h * 0.09f))
             }
 
+            "gr-d" -> {
+                // Ricoh GR Digital matte black compact with green focus indicator
+                drawRoundRect(Color(0xFF141413), Offset(w * 0.08f, h * 0.24f), Size(w * 0.84f, h * 0.52f), CornerRadius(w * 0.06f))
+                drawRoundRect(Color(0xFF2B2B28), Offset(w * 0.08f, h * 0.24f), Size(w * 0.84f, h * 0.52f), CornerRadius(w * 0.06f), style = Stroke(w * 0.025f))
+                // Left hand grip seam
+                drawLine(Color(0xFF2A2A27), Offset(w * 0.26f, h * 0.26f), Offset(w * 0.26f, h * 0.74f), strokeWidth = w * 0.025f)
+                // Signature matte lens barrel
+                drawCircle(Color(0xFF0A0A09), w * 0.20f, Offset(w * 0.54f, h * 0.51f))
+                drawCircle(Color(0xFF3E3E3A), w * 0.20f, Offset(w * 0.54f, h * 0.51f), style = Stroke(w * 0.028f))
+                drawCircle(Color(0xFF22352C), w * 0.11f, Offset(w * 0.54f, h * 0.51f))
+                // Small green focus indicator dot
+                drawCircle(Color(0xFF7BE89A), w * 0.036f, Offset(w * 0.79f, h * 0.34f))
+            }
+
             else -> {
-                // "vid-8" Canon Super 8 310XL
-                drawRoundRect(LeatherBlack, Offset(w * 0.14f, h * 0.18f), Size(w * 0.72f, h * 0.52f), CornerRadius(w * 0.07f))
-                drawRoundRect(Color(0xFF282826), Offset(w * 0.42f, h * 0.66f), Size(w * 0.18f, h * 0.24f), CornerRadius(w * 0.04f))
-                drawCircle(Color(0xFF121212), w * 0.17f, Offset(w * 0.46f, h * 0.44f))
-                drawCircle(BrushedSilverDark, w * 0.17f, Offset(w * 0.46f, h * 0.44f), style = Stroke(w * 0.025f))
-                drawCircle(ShutterRed, w * 0.045f, Offset(w * 0.75f, h * 0.30f))
+                if (cameraId.startsWith("custom_")) {
+                    // User-created custom camera minimalist badge body
+                    drawRoundRect(Color(0xFF191A18), Offset(w * 0.08f, h * 0.24f), Size(w * 0.84f, h * 0.52f), CornerRadius(w * 0.08f))
+                    drawRoundRect(Color(0xFF7BE89A).copy(alpha = 0.7f), Offset(w * 0.08f, h * 0.24f), Size(w * 0.84f, h * 0.52f), CornerRadius(w * 0.08f), style = Stroke(w * 0.025f))
+                    drawCircle(Color(0xFF0D0E0D), w * 0.18f, Offset(w * 0.50f, h * 0.50f))
+                    drawCircle(Color(0xFF7BE89A), w * 0.18f, Offset(w * 0.50f, h * 0.50f), style = Stroke(w * 0.022f))
+                    drawCircle(Color(0xFFF2F2EE), w * 0.055f, Offset(w * 0.50f, h * 0.50f))
+                    drawRect(Color(0xFF7BE89A), Offset(w * 0.16f, h * 0.31f), Size(w * 0.11f, h * 0.06f))
+                } else {
+                    // "vid-8" Canon Super 8 310XL
+                    drawRoundRect(LeatherBlack, Offset(w * 0.14f, h * 0.18f), Size(w * 0.72f, h * 0.52f), CornerRadius(w * 0.07f))
+                    drawRoundRect(Color(0xFF282826), Offset(w * 0.42f, h * 0.66f), Size(w * 0.18f, h * 0.24f), CornerRadius(w * 0.04f))
+                    drawCircle(Color(0xFF121212), w * 0.17f, Offset(w * 0.46f, h * 0.44f))
+                    drawCircle(BrushedSilverDark, w * 0.17f, Offset(w * 0.46f, h * 0.44f), style = Stroke(w * 0.025f))
+                    drawCircle(ShutterRed, w * 0.045f, Offset(w * 0.75f, h * 0.30f))
+                }
             }
         }
     }

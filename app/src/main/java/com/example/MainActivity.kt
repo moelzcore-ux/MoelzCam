@@ -16,6 +16,7 @@ import androidx.navigation.navArgument
 import com.example.model.CameraControlState
 import com.example.ui.screens.CameraLibraryScreen
 import com.example.ui.screens.CameraShootingScreen
+import com.example.ui.screens.CreateCameraScreen
 import com.example.ui.screens.GalleryScreen
 import com.example.ui.screens.LightboxScreen
 import com.example.ui.theme.MoelzCamTheme
@@ -24,6 +25,7 @@ import com.example.ui.viewmodel.MoelzCamViewModel
 object Routes {
     const val LIBRARY = "library"
     const val CAMERA = "camera"
+    const val CREATE_CAMERA = "create_camera"
     const val GALLERY = "gallery"
     const val LIGHTBOX = "lightbox/{photoId}"
     fun lightbox(photoId: String) = "lightbox/$photoId"
@@ -54,6 +56,8 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
     val isProcessingShot by viewModel.isProcessingShot.collectAsStateWithLifecycle()
     val multiFrameBuffer by viewModel.multiFrameBuffer.collectAsStateWithLifecycle()
     val super8Seconds by viewModel.super8RecordingSeconds.collectAsStateWithLifecycle()
+    val basicVideoSeconds by viewModel.basicVideoRecordingSeconds.collectAsStateWithLifecycle()
+    val customProfiles by viewModel.customProfiles.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val lightboxPreview by viewModel.lightboxPreview.collectAsStateWithLifecycle()
     val favoriteCameraIds by viewModel.favoriteCameraIds.collectAsStateWithLifecycle()
@@ -74,6 +78,12 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
                 onSearchChange = viewModel::updateSearchQuery,
                 onCategorySelect = viewModel::selectCategory,
                 onToggleFavorite = viewModel::toggleFavoriteCamera,
+                onDeleteCustomCamera = viewModel::deleteCustomCamera,
+                onCreateCamera = {
+                    navController.navigate(Routes.CREATE_CAMERA) {
+                        launchSingleTop = true
+                    }
+                },
                 onUseCamera = { spec ->
                     viewModel.selectCamera(spec.id)
                     navController.navigate(Routes.CAMERA) {
@@ -93,8 +103,24 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
             )
         }
 
+        composable(Routes.CREATE_CAMERA) {
+            CreateCameraScreen(
+                onSaveCamera = { profile ->
+                    viewModel.saveCustomCamera(profile) {
+                        if (!navController.popBackStack(Routes.LIBRARY, inclusive = false)) {
+                            navController.navigate(Routes.LIBRARY)
+                        }
+                    }
+                },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
         composable(Routes.CAMERA) {
-            val activeControls = controlsMap[activeCamera.id] ?: CameraControlState(activeCamera.id)
+            val defaultRoll = if (activeCamera.id == "gr-d") "pos" else "xpro_slide"
+            val activeControls = controlsMap[activeCamera.id]
+                ?: CameraControlState(activeCamera.id, filmRollId = defaultRoll)
+            val activeCustomProfile = customProfiles.firstOrNull { it.id == activeCamera.id }
             CameraShootingScreen(
                 spec = activeCamera,
                 controls = activeControls,
@@ -102,6 +128,8 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
                 isProcessingShot = isProcessingShot,
                 multiFrameBuffer = multiFrameBuffer,
                 super8RecordingSeconds = super8Seconds,
+                customProfile = activeCustomProfile,
+                basicVideoRecordingSeconds = basicVideoSeconds,
                 toastMessage = toastMessage,
                 onUpdateControls = { transform ->
                     viewModel.updateControls(activeCamera.id, transform)
@@ -112,6 +140,10 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
                 onAppendSuper8Frame = viewModel::appendSuper8RawFrame,
                 onUpdateSuper8Elapsed = viewModel::updateSuper8Elapsed,
                 onFinishSuper8 = viewModel::finishSuper8Recording,
+                onStartBasicVideo = viewModel::startBasicVideoRecording,
+                onAppendBasicVideoFrame = viewModel::appendBasicVideoRawFrame,
+                onUpdateBasicVideoElapsed = viewModel::updateBasicVideoElapsed,
+                onFinishBasicVideo = viewModel::finishBasicVideoRecording,
                 onImportPhotoUri = viewModel::importPhotoFromUri,
                 onGenerateSampleScene = viewModel::generateSampleSceneBitmap,
                 onOpenLibrary = {

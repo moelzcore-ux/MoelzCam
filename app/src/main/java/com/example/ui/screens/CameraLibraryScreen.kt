@@ -29,8 +29,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.Favorite
@@ -84,6 +86,8 @@ fun CameraLibraryScreen(
     onSearchChange: (String) -> Unit,
     onCategorySelect: (CameraCategory) -> Unit,
     onToggleFavorite: (String) -> Unit = {},
+    onDeleteCustomCamera: (String) -> Unit = {},
+    onCreateCamera: () -> Unit = {},
     onUseCamera: (CameraSpec) -> Unit,
     onOpenActiveCamera: () -> Unit,
     onOpenGallery: () -> Unit
@@ -143,6 +147,28 @@ fun CameraLibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    OutlinedButton(
+                        onClick = onCreateCamera,
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.25.dp, InkBlack),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = InkBlack),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("library_create_camera_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Create custom camera",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Create",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
                     Surface(
                         onClick = onOpenActiveCamera,
                         shape = RoundedCornerShape(24.dp),
@@ -349,11 +375,14 @@ fun CameraLibraryScreen(
                     items(cameras, key = { it.id }) { camera ->
                         val isActive = camera.id == activeCameraId
                         val isFavorite = camera.id in favoriteCameraIds
+                        val isCustom = camera.id.startsWith("custom_")
                         CameraLibraryRow(
                             camera = camera,
                             isActive = isActive,
                             isFavorite = isFavorite,
+                            isCustom = isCustom,
                             onToggleFavorite = { onToggleFavorite(camera.id) },
+                            onDeleteCustom = { onDeleteCustomCamera(camera.id) },
                             onSelect = { onUseCamera(camera) }
                         )
                         HorizontalDivider(
@@ -372,7 +401,9 @@ private fun CameraLibraryRow(
     camera: CameraSpec,
     isActive: Boolean,
     isFavorite: Boolean,
+    isCustom: Boolean,
     onToggleFavorite: () -> Unit,
+    onDeleteCustom: () -> Unit,
     onSelect: () -> Unit
 ) {
     Row(
@@ -447,27 +478,44 @@ private fun CameraLibraryRow(
 
         Spacer(modifier = Modifier.width(12.dp))
 
-        // Right: Favorite heart toggle neatly stacked above Use / Selected button
+        // Right: Favorite heart toggle (+ Delete for custom cameras) stacked above Use / Selected button
         Column(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            IconButton(
-                onClick = onToggleFavorite,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("favorite_btn_${camera.id}")
-            ) {
-                Icon(
-                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (isFavorite) {
-                        "Remove ${camera.name} from favorites"
-                    } else {
-                        "Add ${camera.name} to favorites"
-                    },
-                    tint = if (isFavorite) LomoRed else InkMuted,
-                    modifier = Modifier.size(22.dp)
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isCustom) {
+                    IconButton(
+                        onClick = onDeleteCustom,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("delete_custom_${camera.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "Delete custom camera ${camera.name}",
+                            tint = InkMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("favorite_btn_${camera.id}")
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isFavorite) {
+                            "Remove ${camera.name} from favorites"
+                        } else {
+                            "Add ${camera.name} to favorites"
+                        },
+                        tint = if (isFavorite) LomoRed else InkMuted,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
 
             if (isActive) {

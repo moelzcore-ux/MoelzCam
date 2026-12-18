@@ -54,6 +54,8 @@ import com.example.R
 import com.example.film.FilmRollCatalog
 import com.example.model.CameraControlState
 import com.example.model.CameraSpec
+import com.example.model.CustomCameraMode
+import com.example.model.CustomCameraProfile
 import com.example.ui.components.AnalogViewfinderBox
 import com.example.ui.components.Brownie620BBody
 import com.example.ui.components.Camera135ABody
@@ -61,6 +63,7 @@ import com.example.ui.components.Camera135M6Body
 import com.example.ui.components.Camera135TCBody
 import com.example.ui.components.Camera135ZoomBody
 import com.example.ui.components.Camera67Body
+import com.example.ui.components.CameraBodyGrD
 import com.example.ui.components.CameraCaptureBridge
 import com.example.ui.components.Fr2DisposableBody
 import com.example.ui.components.HappinessBody
@@ -90,6 +93,8 @@ fun CameraShootingScreen(
     isProcessingShot: Boolean,
     multiFrameBuffer: MultiFrameBufferUi?,
     super8RecordingSeconds: Float?,
+    customProfile: CustomCameraProfile? = null,
+    basicVideoRecordingSeconds: Float? = null,
     toastMessage: String?,
     onUpdateControls: ((CameraControlState) -> CameraControlState) -> Unit,
     onRawPhotoCaptured: (android.graphics.Bitmap) -> Unit,
@@ -98,6 +103,10 @@ fun CameraShootingScreen(
     onAppendSuper8Frame: (android.graphics.Bitmap) -> Unit,
     onUpdateSuper8Elapsed: (Float) -> Unit,
     onFinishSuper8: () -> Unit,
+    onStartBasicVideo: () -> Unit = {},
+    onAppendBasicVideoFrame: (android.graphics.Bitmap) -> Unit = {},
+    onUpdateBasicVideoElapsed: (Float) -> Unit = {},
+    onFinishBasicVideo: () -> Unit = {},
     onImportPhotoUri: (Uri) -> Unit,
     onGenerateSampleScene: () -> android.graphics.Bitmap,
     onOpenLibrary: () -> Unit,
@@ -105,6 +114,11 @@ fun CameraShootingScreen(
     onClearToast: () -> Unit
 ) {
     BackHandler { onOpenLibrary() }
+
+    val isGrDOrCustom = spec.id == "gr-d" || CustomCameraProfile.isCustomCameraId(spec.id)
+    var isBasicVideoMode by remember(spec.id, customProfile?.defaultMode) {
+        mutableStateOf(customProfile?.defaultMode == CustomCameraMode.VIDEO)
+    }
 
     var captureBridge by remember { mutableStateOf<CameraCaptureBridge?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
@@ -143,6 +157,30 @@ fun CameraShootingScreen(
                     if (nextFrameAt < now) nextFrameAt = now + framePeriodMs
                 }
                 delay(8L)
+            }
+        }
+    }
+
+    // GR D & Custom Camera MP4 video ticker (20 fps, max 20s clip for responsive encoding)
+    LaunchedEffect(basicVideoRecordingSeconds != null) {
+        if (basicVideoRecordingSeconds != null) {
+            val framePeriodMs = 50L
+            val start = System.currentTimeMillis()
+            var nextFrameAt = start
+            while (true) {
+                val now = System.currentTimeMillis()
+                val elapsed = (now - start) / 1000f
+                if (elapsed >= 20.0f) {
+                    onFinishBasicVideo()
+                    break
+                }
+                onUpdateBasicVideoElapsed(elapsed)
+                if (now >= nextFrameAt) {
+                    captureBridge?.grabFrame()?.let(onAppendBasicVideoFrame)
+                    nextFrameAt += framePeriodMs
+                    if (nextFrameAt < now) nextFrameAt = now + framePeriodMs
+                }
+                delay(10L)
             }
         }
     }
@@ -287,6 +325,13 @@ fun CameraShootingScreen(
                     isGroundGlass = spec.id == "lf",
                     isWaistFinder = spec.id == "503cw",
                     isOpticalRangefinder = spec.id == "135-tc" && !controls.isLcdViewfinder,
+                    enableTapToFocus = isGrDOrCustom,
+                    showEvSlider = isGrDOrCustom,
+                    evValue = controls.evStep,
+                    onEvChange = if (isGrDOrCustom) {
+                        { newEv -> onUpdateControls { it.copy(evStep = newEv) } }
+                    } else null,
+                    applyLiveFilterPreview = isGrDOrCustom,
                     onWaistFinderToggle = {
                         onUpdateControls { it.copy(waistFinderOpen = !it.waistFinderOpen) }
                     },
@@ -295,30 +340,44 @@ fun CameraShootingScreen(
                 )
             }
 
-            when (spec.id) {
-                "wide-17" -> Wide17Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
-                "120-m7" -> M7Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
-                "67" -> Camera67Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
-                "503cw" -> Hasselblad503CWBody(controls, onUpdateControls, onOpenLibrary, triggerShutter, viewfinderSlot)
-                "happiness" -> HappinessBody(triggerShutter, viewfinderSlot)
-                "lf" -> LargeFormatWetPlateBody(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
-                "135-a" -> Camera135ABody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
-                "minilux" -> MiniluxBody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
-                "135-m6" -> Camera135M6Body(controls, onUpdateControls, triggerShutter, viewfinderSlot)
-                "135-tc" -> Camera135TCBody(controls, onUpdateControls, onOpenLibrary, triggerShutter, viewfinderSlot)
-                "135-zoom" -> Camera135ZoomBody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
-                "pen" -> PenHalfFrameBody(multiFrameBuffer?.capturedCount ?: 0, triggerShutter, viewfinderSlot)
-                "620-b" -> Brownie620BBody(triggerShutter, viewfinderSlot)
-                "ins-a" -> InsABody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
-                "1234" -> Supersampler1234Body(isProcessingShot, captureBridge, onSupersamplerBurstFrames, viewfinderSlot)
-                "swirly-2" -> Swirly2Body(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
-                "fr2" -> Fr2DisposableBody(triggerShutter, viewfinderSlot)
-                "vid-8" -> Vid8Super8Body(
+            when {
+                spec.id == "wide-17" -> Wide17Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
+                spec.id == "120-m7" -> M7Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
+                spec.id == "67" -> Camera67Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
+                spec.id == "503cw" -> Hasselblad503CWBody(controls, onUpdateControls, onOpenLibrary, triggerShutter, viewfinderSlot)
+                spec.id == "happiness" -> HappinessBody(triggerShutter, viewfinderSlot)
+                spec.id == "lf" -> LargeFormatWetPlateBody(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
+                spec.id == "135-a" -> Camera135ABody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
+                spec.id == "minilux" -> MiniluxBody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
+                spec.id == "135-m6" -> Camera135M6Body(controls, onUpdateControls, triggerShutter, viewfinderSlot)
+                spec.id == "135-tc" -> Camera135TCBody(controls, onUpdateControls, onOpenLibrary, triggerShutter, viewfinderSlot)
+                spec.id == "135-zoom" -> Camera135ZoomBody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
+                spec.id == "pen" -> PenHalfFrameBody(multiFrameBuffer?.capturedCount ?: 0, triggerShutter, viewfinderSlot)
+                spec.id == "620-b" -> Brownie620BBody(triggerShutter, viewfinderSlot)
+                spec.id == "ins-a" -> InsABody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
+                spec.id == "1234" -> Supersampler1234Body(isProcessingShot, captureBridge, onSupersamplerBurstFrames, viewfinderSlot)
+                spec.id == "swirly-2" -> Swirly2Body(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
+                spec.id == "fr2" -> Fr2DisposableBody(triggerShutter, viewfinderSlot)
+                spec.id == "vid-8" -> Vid8Super8Body(
                     controls = controls,
                     recordingSeconds = super8RecordingSeconds,
                     onUpdateControls = onUpdateControls,
                     onToggleRecord = {
                         if (super8RecordingSeconds == null) onStartSuper8() else onFinishSuper8()
+                    },
+                    viewfinder = viewfinderSlot
+                )
+                isGrDOrCustom -> CameraBodyGrD(
+                    spec = spec,
+                    controls = controls,
+                    customProfile = customProfile,
+                    isVideoMode = isBasicVideoMode,
+                    recordingSeconds = basicVideoRecordingSeconds,
+                    onSelectVideoMode = { isBasicVideoMode = it },
+                    onUpdateControls = onUpdateControls,
+                    onShutterPhoto = triggerShutter,
+                    onToggleVideoRecord = {
+                        if (basicVideoRecordingSeconds == null) onStartBasicVideo() else onFinishBasicVideo()
                     },
                     viewfinder = viewfinderSlot
                 )

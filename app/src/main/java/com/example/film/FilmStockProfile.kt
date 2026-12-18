@@ -52,7 +52,10 @@ data class FilmStockProfile(
     val halationBloom: Float = 0f,
     val sun400DaylightNegative: Boolean = false,
     val edgeSoftnessAmount: Float = 0f,
-    val portra400PastelDaylight: Boolean = false
+    val portra400PastelDaylight: Boolean = false,
+    val grPositiveFilm: Boolean = false,
+    val grHighContrastBw: Boolean = false,
+    val insAPolaroidScan: Boolean = false
 )
 
 data class FilmRollSpec(
@@ -307,19 +310,27 @@ object FilmStockProfiles {
 
         FilmPresetId.INSTANT_LOMO_POP -> FilmStockProfile(
             presetId = id,
-            contrast = 1.20f,
-            saturation = 1.28f,
-            shadowLift = 0.06f,
-            warmth = 0.08f,
-            shadowTintColor = rgbInt(24, 38, 65),
-            shadowTintStrength = 0.16f,
-            grainAmount = 0.22f,
-            dustCount = 7,
-            scratchCount = 1,
-            lightLeakChance = 0.65f,
-            vignetteShape = VignetteShape.STRONG_ROUND,
-            vignetteStrength = 0.48f,
-            specialEdge = SpecialEdgeStyle.INSTANT_POLAROID_FRAME
+            contrast = InsAPolaroidTone.CONTRAST,
+            saturation = InsAPolaroidTone.GLOBAL_SATURATION,
+            shadowLift = InsAPolaroidTone.BLACK_LIFT,
+            highlightRolloff = InsAPolaroidTone.HIGHLIGHT_ROLLOFF,
+            warmth = 0.04f,
+            tintMagentaGreen = 0.02f,
+            shadowTintColor = rgbInt(78, 56, 44),
+            shadowTintStrength = InsAPolaroidTone.SHADOW_TINT_STRENGTH,
+            highlightTintColor = rgbInt(228, 240, 234),
+            highlightTintStrength = InsAPolaroidTone.HIGH_TINT_STRENGTH,
+            grainAmount = InsAPolaroidTone.GRAIN_AMOUNT,
+            grainCoarse = false,
+            dustCount = 4,
+            scratchCount = 0,
+            lightLeakChance = 0f,
+            halationBloom = 0f,
+            vignetteShape = VignetteShape.SOFT_ROUND,
+            vignetteStrength = InsAPolaroidTone.VIGNETTE_STRENGTH,
+            specialEdge = SpecialEdgeStyle.INSTANT_POLAROID_FRAME,
+            softFocusAmount = 0f,
+            insAPolaroidScan = true
         )
 
         FilmPresetId.LOMO_SUPERSAMPLER -> FilmStockProfile(
@@ -387,7 +398,64 @@ object FilmStockProfiles {
             vignetteStrength = 0.46f,
             specialEdge = SpecialEdgeStyle.SUPER8_SPROCKET
         )
+
+        FilmPresetId.GR_D_POS -> grDPositive()
+
+        FilmPresetId.GR_D_HCBW -> grDHighContrastBw()
     }
+
+    /**
+     * Ricoh GR Positive Film (POS): medium-high contrast, deep shadows, punchy colors with
+     * cyan/teal-shifted blues, natural dark greens, warm saturated reds/yellows, and fine grain.
+     */
+    fun grDPositive(): FilmStockProfile = FilmStockProfile(
+        presetId = FilmPresetId.GR_D_POS,
+        isMonochrome = false,
+        contrast = 1.24f,
+        saturation = 1.18f,
+        shadowLift = 0.008f,
+        highlightRolloff = 0.12f,
+        warmth = 0.03f,
+        tintMagentaGreen = -0.02f,
+        shadowTintColor = rgbInt(10, 22, 26),
+        shadowTintStrength = 0.18f,
+        highlightTintColor = rgbInt(255, 240, 214),
+        highlightTintStrength = 0.10f,
+        redBoost = 1.07f,
+        yellowBoost = 1.06f,
+        grainAmount = 0.13f,
+        grainCoarse = false,
+        dustCount = 2,
+        scratchCount = 0,
+        lightLeakChance = 0f,
+        vignetteShape = VignetteShape.SOFT_ROUND,
+        vignetteStrength = 0.24f,
+        specialEdge = SpecialEdgeStyle.NONE,
+        grPositiveFilm = true
+    )
+
+    /**
+     * Ricoh GR High-Contrast B&W (HC-BW): punchy street monochrome with deep crushed blacks,
+     * crisp bright highlights, and gritty organic grain.
+     */
+    fun grDHighContrastBw(): FilmStockProfile = FilmStockProfile(
+        presetId = FilmPresetId.GR_D_HCBW,
+        isMonochrome = true,
+        contrast = 1.56f,
+        saturation = 0f,
+        shadowLift = 0.0f,
+        highlightRolloff = -0.08f,
+        warmth = 0f,
+        grainAmount = 0.30f,
+        grainCoarse = true,
+        dustCount = 4,
+        scratchCount = 0,
+        lightLeakChance = 0f,
+        vignetteShape = VignetteShape.STRONG_ROUND,
+        vignetteStrength = 0.34f,
+        specialEdge = SpecialEdgeStyle.NONE,
+        grHighContrastBw = true
+    )
 
     /**
      * Sun 400 (CN 400) — Classic 35mm daylight color negative:
@@ -438,9 +506,32 @@ object FilmRollCatalog {
         )
     )
 
-    private val rollsByCameraId: Map<String, List<FilmRollSpec>> = mapOf(
-        "wide-17" to wide17Rolls
+    val grDRolls: List<FilmRollSpec> = listOf(
+        FilmRollSpec(
+            id = "pos",
+            name = "Positive Film",
+            shortLabel = "POS",
+            profile = FilmStockProfiles.grDPositive()
+        ),
+        FilmRollSpec(
+            id = "hcbw",
+            name = "High-Contrast B&W",
+            shortLabel = "HC-BW",
+            profile = FilmStockProfiles.grDHighContrastBw()
+        )
     )
+
+    private val rollsByCameraId: Map<String, List<FilmRollSpec>> = mapOf(
+        "wide-17" to wide17Rolls,
+        "gr-d" to grDRolls
+    )
+
+    @Volatile
+    private var customProfilesById: Map<String, FilmStockProfile> = emptyMap()
+
+    fun updateCustomProfiles(profiles: Map<String, FilmStockProfile>) {
+        customProfilesById = profiles
+    }
 
     fun rollsForCamera(cameraId: String): List<FilmRollSpec> =
         rollsByCameraId[cameraId].orEmpty()
@@ -451,6 +542,7 @@ object FilmRollCatalog {
     }
 
     fun resolveProfile(spec: CameraSpec, rollId: String): FilmStockProfile {
+        customProfilesById[spec.id]?.let { return it }
         return resolveRoll(spec.id, rollId)?.profile ?: FilmStockProfiles.get(spec.filterPreset)
     }
 }

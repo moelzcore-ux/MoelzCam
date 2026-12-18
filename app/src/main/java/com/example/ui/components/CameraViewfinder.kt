@@ -3,46 +3,61 @@ package com.example.ui.components
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader as AndroidShader
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,11 +72,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -70,6 +89,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.film.FilmEffects
 import com.example.film.FilmRollCatalog
 import com.example.film.FilmStockProfiles
+import com.example.film.InsAPolaroidTone
 import com.example.model.AspectRatioOption
 import com.example.model.CameraControlState
 import com.example.model.CameraSpec
@@ -77,8 +97,13 @@ import com.example.ui.theme.CormorantGaramondFamily
 import com.example.ui.theme.DarkroomBlack
 import com.example.ui.theme.DarkroomTextMuted
 import com.example.ui.theme.DarkroomTextPrimary
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ShutterRed
+import kotlinx.coroutines.delay
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 class CameraCaptureBridge(
     private val onCaptureFullRes: ((Bitmap) -> Unit) -> Unit,
@@ -162,12 +187,18 @@ fun AnalogViewfinderBox(
     isGroundGlass: Boolean = false,
     isWaistFinder: Boolean = false,
     isOpticalRangefinder: Boolean = false,
+    enableTapToFocus: Boolean = false,
+    showEvSlider: Boolean = false,
+    evValue: Float = controls.evStep,
+    onEvChange: ((Float) -> Unit)? = null,
+    applyLiveFilterPreview: Boolean = false,
     onWaistFinderToggle: (() -> Unit)? = null,
     onBridgeReady: (CameraCaptureBridge) -> Unit,
     sampleFallback: () -> Bitmap
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val density = LocalDensity.current
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -224,6 +255,53 @@ fun AnalogViewfinderBox(
         }
     }
 
+    var hardwareEvApplied by remember { mutableStateOf(false) }
+    LaunchedEffect(evValue, showEvSlider, hasCameraPermission, cameraController) {
+        if (hasCameraPermission && showEvSlider) {
+            runCatching {
+                val expState = cameraController.cameraInfo?.exposureState
+                if (expState != null && expState.isExposureCompensationSupported) {
+                    val step = expState.exposureCompensationStep.toFloat()
+                    if (step > 0f) {
+                        val range = expState.exposureCompensationRange
+                        val targetIndex = (evValue / step).roundToInt().coerceIn(range.lower, range.upper)
+                        cameraController.cameraControl?.setExposureCompensationIndex(targetIndex)
+                        hardwareEvApplied = true
+                    } else {
+                        hardwareEvApplied = false
+                    }
+                } else {
+                    hardwareEvApplied = false
+                }
+            }.onFailure {
+                hardwareEvApplied = false
+            }
+        } else {
+            hardwareEvApplied = false
+        }
+    }
+
+    var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
+    var focusTapSeq by remember { mutableLongStateOf(0L) }
+    var evDragHeartbeat by remember { mutableLongStateOf(0L) }
+    val reticleScale = remember { Animatable(1.0f) }
+    val reticleAlpha = remember { Animatable(0f) }
+
+    LaunchedEffect(focusTapSeq, evDragHeartbeat) {
+        if (focusTapOffset != null) {
+            if (evDragHeartbeat == 0L || focusTapSeq > evDragHeartbeat) {
+                reticleScale.snapTo(1.25f)
+                reticleAlpha.snapTo(1f)
+                reticleScale.animateTo(1.0f, animationSpec = tween(durationMillis = 180))
+            } else {
+                reticleAlpha.snapTo(1f)
+            }
+            delay(2800L)
+            reticleAlpha.animateTo(0f, animationSpec = tween(durationMillis = 420))
+            focusTapOffset = null
+        }
+    }
+
     val bridge = rememberCameraCaptureBridge(
         cameraController = cameraController,
         previewViewRef = previewViewRef,
@@ -236,9 +314,12 @@ fun AnalogViewfinderBox(
     val profile = remember(spec.id, spec.filterPreset, controls.filmRollId) {
         FilmRollCatalog.resolveProfile(spec, controls.filmRollId)
     }
-    val previewMatrix = remember(profile, controls.evStep) {
-        val cm = FilmEffects.buildPreviewColorMatrix(profile, controls.evStep)
-        ColorMatrix(cm.array)
+    val effectivePreviewEv = if (hardwareEvApplied) 0f else evValue
+    val previewAndroidColorMatrix = remember(profile, effectivePreviewEv) {
+        FilmEffects.buildPreviewColorMatrix(profile, effectivePreviewEv)
+    }
+    val previewMatrix = remember(previewAndroidColorMatrix) {
+        ColorMatrix(previewAndroidColorMatrix.array)
     }
 
     val ratioOption = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }
@@ -267,7 +348,7 @@ fun AnalogViewfinderBox(
             Modifier.fillMaxWidth().aspectRatio(effectiveAspect)
         }
 
-        Box(
+        BoxWithConstraints(
             modifier = targetModifier
                 .clip(shape)
                 .background(Color(0xFF0A0A0A))
@@ -275,10 +356,35 @@ fun AnalogViewfinderBox(
                 .then(
                     if (isWaistFinder && onWaistFinderToggle != null) {
                         Modifier.clickable { onWaistFinderToggle() }
+                    } else if (enableTapToFocus) {
+                        Modifier.pointerInput(hasCameraPermission, previewViewRef) {
+                            detectTapGestures { offset ->
+                                focusTapOffset = offset
+                                focusTapSeq = System.nanoTime()
+                                if (hasCameraPermission) {
+                                    previewViewRef?.let { pv ->
+                                        runCatching {
+                                            val factory = pv.meteringPointFactory
+                                            val point = factory.createPoint(offset.x, offset.y)
+                                            val action = FocusMeteringAction.Builder(
+                                                point,
+                                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                                            )
+                                                .setAutoCancelDuration(4, TimeUnit.SECONDS)
+                                                .build()
+                                            cameraController.cameraControl?.startFocusAndMetering(action)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else Modifier
                 ),
             contentAlignment = Alignment.Center
         ) {
+            val viewWidthPx = with(density) { maxWidth.toPx() }
+            val viewHeightPx = with(density) { maxHeight.toPx() }
+
             if (hasCameraPermission) {
                 AndroidView(
                     factory = { ctx ->
@@ -287,6 +393,38 @@ fun AnalogViewfinderBox(
                             scaleType = PreviewView.ScaleType.FILL_CENTER
                             controller = cameraController
                             previewViewRef = this
+                        }
+                    },
+                    update = { pv ->
+                        if (profile.insAPolaroidScan && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            runCatching {
+                                val shader = InsAPolaroidTone.createRuntimeShader(
+                                    width = viewWidthPx.coerceAtLeast(1f),
+                                    height = viewHeightPx.coerceAtLeast(1f),
+                                    evStep = controls.evStep,
+                                    flashStrength = if (controls.flashEnabled) 0.55f else 0f,
+                                    colorFlashGel = controls.colorFlashGel
+                                )
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createRuntimeShaderEffect(shader, "inputShader")
+                                )
+                            }.onFailure {
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createColorFilterEffect(
+                                        ColorMatrixColorFilter(previewAndroidColorMatrix)
+                                    )
+                                )
+                            }
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            if (applyLiveFilterPreview || profile.insAPolaroidScan) {
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createColorFilterEffect(
+                                        ColorMatrixColorFilter(previewAndroidColorMatrix)
+                                    )
+                                )
+                            } else {
+                                pv.setRenderEffect(null)
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -331,33 +469,48 @@ fun AnalogViewfinderBox(
 
             // Real-time film color & vignette overlay inside viewfinder
             Canvas(modifier = Modifier.fillMaxSize()) {
-                // Subtle monochrome / Vision3 500T / warmth / cool film cast preview overlay
-                if (profile.cinemaVision500T) {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color(0x18FFE0A8), Color(0x1F0C4B5E))
-                        )
+                // Subtle monochrome / Vision3 500T / INS A / warmth / cool film cast preview overlay
+                val skipCanvasTint = hasCameraPermission && (
+                    (applyLiveFilterPreview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ||
+                        (profile.insAPolaroidScan && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                     )
-                } else {
-                    val tintColor = when {
-                        profile.isMonochrome -> Color(0x66181818)
-                        profile.warmth > 0.1f -> Color(0x22FF9E40)
-                        profile.warmth < -0.05f -> Color(0x2238B6CC)
-                        else -> Color.Transparent
-                    }
-                    if (tintColor != Color.Transparent) {
-                        drawRect(tintColor)
+                if (!skipCanvasTint) {
+                    if (profile.insAPolaroidScan) {
+                        // Delicate API < 33 fallback cast matching top teal-cyan / bottom warm pink-cream
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color(0x14B8D8D4), Color(0x0EECE0CA), Color(0x16EACFC8))
+                            )
+                        )
+                    } else if (profile.cinemaVision500T) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color(0x18FFE0A8), Color(0x1F0C4B5E))
+                            )
+                        )
+                    } else {
+                        val tintColor = when {
+                            profile.isMonochrome -> Color(0x66181818)
+                            profile.warmth > 0.1f -> Color(0x22FF9E40)
+                            profile.warmth < -0.05f -> Color(0x2238B6CC)
+                            else -> Color.Transparent
+                        }
+                        if (tintColor != Color.Transparent) {
+                            drawRect(tintColor)
+                        }
                     }
                 }
 
-                // Vignette overlay in viewfinder
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = profile.vignetteStrength * 0.55f)),
-                        center = Offset(size.width / 2f, size.height / 2f),
-                        radius = maxOf(size.width, size.height) * 0.65f
+                // Vignette overlay in viewfinder (skip when INS A AGSL shader already applies uneven vignette)
+                if (!(profile.insAPolaroidScan && hasCameraPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = profile.vignetteStrength * 0.55f)),
+                            center = Offset(size.width / 2f, size.height / 2f),
+                            radius = maxOf(size.width, size.height) * 0.65f
+                        )
                     )
-                )
+                }
 
                 // LF Ground Glass Grid + Crosshair + Bottom Millimeter Ruler (PRD Section 8A.7)
                 if (isGroundGlass) {
@@ -460,6 +613,143 @@ fun AnalogViewfinderBox(
                                 text = "TAP FINDER TO OPEN",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF565550)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Ricoh GR Tap-to-Focus Reticle + Vertical Mini EV Compensation Slider
+            val tapPos = focusTapOffset
+            if (enableTapToFocus && tapPos != null && reticleAlpha.value > 0.01f) {
+                val boxSizeDp = 68.dp
+                val boxSizePx = with(density) { boxSizeDp.toPx() }
+                val halfBoxPx = boxSizePx / 2f
+                val sliderHeightDp = 112.dp
+                val sliderHeightPx = with(density) { sliderHeightDp.toPx() }
+                val clampedX = (tapPos.x - halfBoxPx).coerceIn(8f, (viewWidthPx - boxSizePx - 8f).coerceAtLeast(8f))
+                val clampedY = (tapPos.y - halfBoxPx).coerceIn(8f, (viewHeightPx - boxSizePx - 8f).coerceAtLeast(8f))
+
+                // Focus box (thin green/white Ricoh GR reticle)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
+                        .size(boxSizeDp)
+                        .graphicsLayer {
+                            scaleX = reticleScale.value
+                            scaleY = reticleScale.value
+                            alpha = reticleAlpha.value
+                        }
+                        .testTag("grd_focus_reticle")
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val accent = Color(0xFF7BE89A)
+                        val stroke = 2.dp.toPx()
+                        val corner = size.minDimension * 0.24f
+                        val w = size.width
+                        val h = size.height
+                        drawRect(color = accent.copy(alpha = 0.22f), style = Stroke(width = 1.dp.toPx()))
+                        // Top-left
+                        drawLine(accent, Offset(0f, 0f), Offset(corner, 0f), stroke)
+                        drawLine(accent, Offset(0f, 0f), Offset(0f, corner), stroke)
+                        // Top-right
+                        drawLine(accent, Offset(w, 0f), Offset(w - corner, 0f), stroke)
+                        drawLine(accent, Offset(w, 0f), Offset(w, corner), stroke)
+                        // Bottom-left
+                        drawLine(accent, Offset(0f, h), Offset(corner, h), stroke)
+                        drawLine(accent, Offset(0f, h), Offset(0f, h - corner), stroke)
+                        // Bottom-right
+                        drawLine(accent, Offset(w, h), Offset(w - corner, h), stroke)
+                        drawLine(accent, Offset(w, h), Offset(w, h - corner), stroke)
+                        // Center subtle crosshair dot
+                        drawCircle(Color.White.copy(alpha = 0.85f), radius = 1.8.dp.toPx(), center = Offset(w / 2f, h / 2f))
+                    }
+                }
+
+                // Vertical Mini EV Slider positioned to the right of the focus box (flips left near right edge)
+                if (showEvSlider && onEvChange != null) {
+                    val evPanelWidthDp = 52.dp
+                    val evPanelWidthPx = with(density) { evPanelWidthDp.toPx() }
+                    val showOnLeft = clampedX + boxSizePx + evPanelWidthPx + 12f > viewWidthPx
+                    val evX = if (showOnLeft) {
+                        (clampedX - evPanelWidthPx - 8f).coerceAtLeast(6f)
+                    } else {
+                        (clampedX + boxSizePx + 8f).coerceAtMost((viewWidthPx - evPanelWidthPx - 6f).coerceAtLeast(6f))
+                    }
+                    val evY = (clampedY + halfBoxPx - sliderHeightPx / 2f)
+                        .coerceIn(8f, (viewHeightPx - sliderHeightPx - 8f).coerceAtLeast(8f))
+                    val evFraction = ((evValue + 2f) / 4f).coerceIn(0f, 1f)
+                    val evFormatted = String.format(Locale.US, "%+.1f", evValue)
+
+                    Surface(
+                        color = Color(0xCC111110),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset { IntOffset(evX.roundToInt(), evY.roundToInt()) }
+                            .width(evPanelWidthDp)
+                            .height(sliderHeightDp)
+                            .graphicsLayer { alpha = reticleAlpha.value }
+                            .pointerInput(evValue) {
+                                detectVerticalDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val deltaEv = -(dragAmount / (size.height * 0.65f)) * 4f
+                                    val next = (evValue + deltaEv).coerceIn(-2f, 2f)
+                                    val rounded = (next * 10f).roundToInt() / 10f
+                                    evDragHeartbeat = System.nanoTime()
+                                    onEvChange(rounded)
+                                }
+                            }
+                            .testTag("grd_ev_slider")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.WbSunny,
+                                contentDescription = "Exposure compensation",
+                                tint = Color(0xFFF2F2EE),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .width(24.dp)
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val cx = size.width / 2f
+                                    drawLine(
+                                        color = Color(0x66FFFFFF),
+                                        start = Offset(cx, 0f),
+                                        end = Offset(cx, size.height),
+                                        strokeWidth = 2.dp.toPx()
+                                    )
+                                    val knobY = size.height * (1f - evFraction)
+                                    drawCircle(
+                                        color = Color(0xFF7BE89A),
+                                        radius = 5.dp.toPx(),
+                                        center = Offset(cx, knobY)
+                                    )
+                                    drawCircle(
+                                        color = Color.White,
+                                        radius = 2.dp.toPx(),
+                                        center = Offset(cx, knobY)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${evFormatted}EV",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 8.sp,
+                                color = Color(0xFF7BE89A),
+                                maxLines = 1
                             )
                         }
                     }

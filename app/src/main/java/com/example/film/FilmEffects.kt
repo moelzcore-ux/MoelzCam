@@ -78,6 +78,15 @@ object FilmEffects {
         colorFlashGel: ColorFlashGel,
         seed: Long
     ): Bitmap {
+        if (profile.insAPolaroidScan) {
+            return InsAPolaroidTone.applyFinalToneAndGrain(
+                src = src,
+                evStep = evStep,
+                flashStrength = flashStrength,
+                colorFlashGel = colorFlashGel,
+                seed = seed
+            )
+        }
         val w = src.width
         val h = src.height
         val pixels = IntArray(w * h)
@@ -103,10 +112,28 @@ object FilmEffects {
             val norm = (i / 255f) * evMul
             // Filmic S-curve + shadow lift + highlight shoulder roll-off
             val clamped = norm.coerceIn(0f, 1.5f)
-            val shouldered = if (rolloff > 0f && clamped > 0.62f) {
-                0.62f + (clamped - 0.62f) * (1f - rolloff * 1.45f)
-            } else clamped
+            val shouldered = when {
+                rolloff > 0f && clamped > 0.62f -> 0.62f + (clamped - 0.62f) * (1f - rolloff * 1.45f)
+                rolloff < 0f && clamped > 0.52f -> 0.52f + (clamped - 0.52f) * (1f + (-rolloff) * 0.65f)
+                else -> clamped
+            }
             val sCurve = when {
+                profile.grHighContrastBw -> {
+                    // Steep street monochrome curve: deep crushed blacks, crisp bright highlights
+                    val t = shouldered.coerceIn(0f, 1f)
+                    val crushed = ((t - 0.14f) / 0.80f).coerceIn(0f, 1f)
+                    val smooth = crushed * crushed * (3f - 2f * crushed)
+                    val lin = ((crushed - 0.5f) * (contrast * 0.92f) + 0.5f).coerceIn(0f, 1f)
+                    (lin * 0.45f + smooth * 0.55f).coerceIn(0f, 1f)
+                }
+                profile.grPositiveFilm -> {
+                    // Medium-high contrast slide-like toe with rich deep shadows
+                    val t = shouldered.coerceIn(0f, 1f)
+                    val toe = (t * t * (1.42f - 0.42f * t)).coerceIn(0f, 1f)
+                    val smooth = t * t * (3f - 2f * t)
+                    val lin = ((t - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+                    (lin * 0.52f + smooth * 0.28f + toe * 0.20f).coerceIn(0f, 1f)
+                }
                 profile.cinemaVision500T -> {
                     val t = shouldered.coerceIn(0f, 1f)
                     val smooth = t * t * (3f - 2f * t)
@@ -272,6 +299,25 @@ object FilmEffects {
                             r = (r + 5f * peachWeight).toInt().coerceIn(0, 255)
                             g = (g + 2f * peachWeight).toInt().coerceIn(0, 255)
                             b = (b - 2f * peachWeight).toInt().coerceIn(0, 255)
+                        }
+                    }
+                    if (profile.grPositiveFilm) {
+                        // Ricoh GR Positive Film: cyan/teal blues, dark natural greens, punchy warm reds & yellows
+                        if (b > r + 8 && b >= g - 10) {
+                            val blueDom = ((b - r) / 110f).coerceIn(0f, 1f)
+                            r = (r - 18f * blueDom).toInt().coerceIn(0, 255)
+                            g = (g + 14f * blueDom).toInt().coerceIn(0, 255)
+                            b = (b + 16f * blueDom).toInt().coerceIn(0, 255)
+                        } else if (g > r + 6 && g > b + 6) {
+                            val greenDom = ((g - max(r, b)) / 95f).coerceIn(0f, 1f)
+                            r = (r * (1f - 0.08f * greenDom)).toInt().coerceIn(0, 255)
+                            g = (g * (1f - 0.16f * greenDom)).toInt().coerceIn(0, 255)
+                            b = (b * (1f - 0.06f * greenDom) + 4f * greenDom).toInt().coerceIn(0, 255)
+                        } else if (r > b + 14 && r >= g - 6) {
+                            val warmDom = ((r - b) / 115f).coerceIn(0f, 1f)
+                            r = (r + 18f * warmDom).toInt().coerceIn(0, 255)
+                            g = (g + 5f * warmDom).toInt().coerceIn(0, 255)
+                            b = (b - 8f * warmDom).toInt().coerceIn(0, 255)
                         }
                     }
                     if (profile.yellowBoost != 1f && r > b && g > b) {
@@ -513,6 +559,9 @@ object FilmEffects {
         profile: FilmStockProfile,
         seed: Long
     ): Bitmap {
+        if (profile.insAPolaroidScan) {
+            return InsAPolaroidTone.applyChemicalAndScanOverlays(bitmap, seed)
+        }
         val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(out)
         val w = out.width.toFloat()
@@ -795,26 +844,7 @@ object FilmEffects {
             }
 
             SpecialEdgeStyle.INSTANT_POLAROID_FRAME -> {
-                val padSide = (w * 0.065f).toInt()
-                val padTop = (w * 0.065f).toInt()
-                val padBot = (h * 0.21f).toInt()
-                val out = Bitmap.createBitmap(w + padSide * 2, h + padTop + padBot, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(out)
-                canvas.drawColor(Color.rgb(244, 242, 236)) // Warm instant paper white
-
-                // Subtle inner shadow around print window
-                val frameShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.rgb(215, 212, 204)
-                }
-                canvas.drawRect(
-                    padSide - 3f,
-                    padTop - 3f,
-                    (padSide + w + 3).toFloat(),
-                    (padTop + h + 3).toFloat(),
-                    frameShadow
-                )
-                canvas.drawBitmap(bitmap, padSide.toFloat(), padTop.toFloat(), null)
-                out
+                InsAPolaroidTone.applyScannedPolaroidFrame(bitmap, seed)
             }
 
             SpecialEdgeStyle.SUPER8_SPROCKET -> bitmap

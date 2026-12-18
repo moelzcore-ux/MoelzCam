@@ -428,7 +428,7 @@ private fun GalleryPhotoTile(
                     modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
                 ) {
                     Text(
-                        text = "S8 • MP4",
+                        text = if (photo.cameraId == "vid-8") "S8 • MP4" else "MP4",
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 9.sp,
                         color = AccentAmber,

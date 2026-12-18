@@ -111,10 +111,13 @@ object Super8Mp4Encoder {
         framePaths: List<String>,
         outputFile: File,
         fps: Int,
-        context: Context? = null
+        context: Context? = null,
+        skipSurfaceSoftwareRetry: Boolean = false
     ): Boolean {
         if (framePaths.isEmpty()) return false
-        if (encodeWithWriter(framePaths, outputFile, fps, context, preferSoftwareEncoder = true)) {
+        if (!skipSurfaceSoftwareRetry &&
+            encodeWithWriter(framePaths, outputFile, fps, context, preferSoftwareEncoder = true)
+        ) {
             return true
         }
         return encodeWithByteBufferYuv420(framePaths, outputFile, fps)
@@ -163,12 +166,202 @@ object Super8Mp4Encoder {
         return success
     }
 
+    internal fun isEmulatorBuildProperties(
+        fingerprint: String,
+        hardware: String,
+        board: String,
+        device: String,
+        model: String,
+        product: String,
+        host: String = ""
+    ): Boolean {
+        val fp = fingerprint.lowercase()
+        val hw = hardware.lowercase()
+        val brd = board.lowercase()
+        val dev = device.lowercase()
+        val mdl = model.lowercase()
+        val prd = product.lowercase()
+        val hst = host.lowercase()
+        return fp.contains("generic") ||
+            fp.contains("emulator") ||
+            fp.contains("sdk_gphone") ||
+            fp.contains("aosp_cf") ||
+            fp.contains("vsoc") ||
+            fp.contains("cutf") ||
+            hw.contains("goldfish") ||
+            hw.contains("ranchu") ||
+            hw.contains("cutf") ||
+            hw.contains("vsoc") ||
+            hw.contains("vbox") ||
+            brd.contains("goldfish") ||
+            brd.contains("ranchu") ||
+            brd.contains("cutf") ||
+            brd.contains("vsoc") ||
+            dev.contains("generic") ||
+            dev.contains("emulator") ||
+            dev.contains("emu64") ||
+            dev.contains("vsoc") ||
+            dev.contains("cutf") ||
+            mdl.contains("emulator") ||
+            mdl.contains("android sdk built for") ||
+            mdl.contains("sdk_gphone") ||
+            mdl.contains("cuttlefish") ||
+            mdl.contains("gce") ||
+            prd.contains("sdk") ||
+            prd.contains("emulator") ||
+            prd.contains("emu64") ||
+            prd.contains("aosp_cf") ||
+            prd.contains("cf_x86") ||
+            prd.contains("cf_arm") ||
+            prd.contains("vsoc") ||
+            hst.contains("abfarm")
+    }
+
+    private fun isRunningOnEmulator(): Boolean {
+        if (isEmulatorBuildProperties(
+                fingerprint = Build.FINGERPRINT,
+                hardware = Build.HARDWARE,
+                board = Build.BOARD,
+                device = Build.DEVICE,
+                model = Build.MODEL,
+                product = Build.PRODUCT,
+                host = Build.HOST
+            )
+        ) {
+            return true
+        }
+        return runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                val n = info.name.lowercase()
+                n.contains("goldfish") || n.contains("ranchu") || n.contains("virtio") || n.contains("cuttlefish")
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun isBuggyEmulatorHardwareCodec(info: MediaCodecInfo): Boolean {
+        val name = info.name.lowercase()
+        return name.contains("goldfish") ||
+            name.contains("ranchu") ||
+            name.contains("virtio") ||
+            name.contains("v4l2")
+    }
+
     private fun isSoftwareCodec(info: MediaCodecInfo): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             if (info.isSoftwareOnly) return true
         }
         val name = info.name.lowercase()
         return name.startsWith("omx.google.") || name.startsWith("c2.android.")
+    }
+
+    internal fun parseAnnexBCsdBuffers(configBytes: ByteArray): Pair<ByteArray?, ByteArray?> {
+        if (configBytes.isEmpty()) return null to null
+        val startOffsets = ArrayList<Int>()
+        val startCodeLengths = ArrayList<Int>()
+        var i = 0
+        while (i + 3 < configBytes.size) {
+            if (configBytes[i] == 0.toByte() && configBytes[i + 1] == 0.toByte()) {
+                if (configBytes[i + 2] == 1.toByte()) {
+                    startOffsets.add(i)
+                    startCodeLengths.add(3)
+                    i += 3
+                    continue
+                } else if (i + 4 < configBytes.size &&
+                    configBytes[i + 2] == 0.toByte() &&
+                    configBytes[i + 3] == 1.toByte()
+                ) {
+                    startOffsets.add(i)
+                    startCodeLengths.add(4)
+                    i += 4
+                    continue
+                }
+            }
+            i++
+        }
+        if (startOffsets.isEmpty()) return configBytes to null
+
+        var sps: ByteArray? = null
+        var pps: ByteArray? = null
+        for (idx in startOffsets.indices) {
+            val start = startOffsets[idx]
+            val scLen = startCodeLengths[idx]
+            val end = if (idx + 1 < startOffsets.size) startOffsets[idx + 1] else configBytes.size
+            if (start + scLen >= end) continue
+            val nalType = configBytes[start + scLen].toInt() and 0x1F
+            val nalSlice = configBytes.copyOfRange(start, end)
+            when (nalType) {
+                7 -> if (sps == null) sps = nalSlice
+                8 -> if (pps == null) pps = nalSlice
+            }
+        }
+        return if (sps != null) (sps to pps) else (configBytes to null)
+    }
+
+    private fun copyDirectBuffer(bytes: ByteArray): ByteBuffer {
+        return ByteBuffer.allocateDirect(bytes.size).apply {
+            put(bytes)
+            flip()
+        }
+    }
+
+    private fun applyAvcCsdIfMissing(format: MediaFormat, codecConfig: ByteArray?): MediaFormat {
+        val existingCsd0 = if (format.containsKey("csd-0")) format.getByteBuffer("csd-0") else null
+        val existingCsd1 = if (format.containsKey("csd-1")) format.getByteBuffer("csd-1") else null
+
+        if (existingCsd0 != null && existingCsd0.remaining() > 0) {
+            val csd0Bytes = ByteArray(existingCsd0.remaining())
+            existingCsd0.duplicate().get(csd0Bytes)
+            if (existingCsd1 != null && existingCsd1.remaining() > 0) {
+                val csd1Bytes = ByteArray(existingCsd1.remaining())
+                existingCsd1.duplicate().get(csd1Bytes)
+                format.setByteBuffer("csd-0", copyDirectBuffer(csd0Bytes))
+                format.setByteBuffer("csd-1", copyDirectBuffer(csd1Bytes))
+                return format
+            }
+            val (sps, pps) = parseAnnexBCsdBuffers(csd0Bytes)
+            if (sps != null) {
+                format.setByteBuffer("csd-0", copyDirectBuffer(sps))
+            }
+            if (pps != null) {
+                format.setByteBuffer("csd-1", copyDirectBuffer(pps))
+            }
+            return format
+        }
+
+        if (codecConfig == null || codecConfig.isEmpty()) {
+            return format
+        }
+        val (csd0, csd1) = parseAnnexBCsdBuffers(codecConfig)
+        if (csd0 != null) {
+            format.setByteBuffer("csd-0", copyDirectBuffer(csd0))
+        }
+        if (csd1 != null) {
+            format.setByteBuffer("csd-1", copyDirectBuffer(csd1))
+        }
+        return format
+    }
+
+    internal fun normalizeMuxerPtsUs(
+        rawPtsUs: Long,
+        firstPtsUs: Long,
+        lastWrittenPtsUs: Long
+    ): Pair<Long, Long> {
+        val origin = if (firstPtsUs < 0L) rawPtsUs.coerceAtLeast(0L) else firstPtsUs
+        val relative = (rawPtsUs - origin).coerceAtLeast(0L)
+        val monotonic = if (lastWrittenPtsUs >= 0L && relative <= lastWrittenPtsUs) {
+            lastWrittenPtsUs + 1L
+        } else {
+            relative
+        }
+        return origin to monotonic
+    }
+
+    internal fun toMuxerSampleFlags(codecFlags: Int): Int {
+        return if ((codecFlags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+            MediaCodec.BUFFER_FLAG_KEY_FRAME
+        } else {
+            0
+        }
     }
 
     private fun findAvcEncoder(
@@ -192,10 +385,27 @@ object Super8Mp4Encoder {
             }.getOrDefault(false)
         }
 
+        val onEmulator = isRunningOnEmulator()
+        val preferSwOrder = preferSoftware || onEmulator
         val ordered = if (preferSoftware) {
-            matching.filter { isSoftwareCodec(it) }
+            val swOnly = matching.filter { isSoftwareCodec(it) }
+            swOnly.ifEmpty { matching.filterNot { isBuggyEmulatorHardwareCodec(it) }.ifEmpty { matching } }
+        } else if (preferSwOrder) {
+            matching.sortedBy { info ->
+                when {
+                    isSoftwareCodec(info) -> 0
+                    isBuggyEmulatorHardwareCodec(info) -> 2
+                    else -> 1
+                }
+            }
         } else {
-            matching.sortedBy { if (isSoftwareCodec(it)) 1 else 0 }
+            matching.sortedBy { info ->
+                when {
+                    isBuggyEmulatorHardwareCodec(info) -> 2
+                    isSoftwareCodec(info) -> 1
+                    else -> 0
+                }
+            }
         }
 
         for (info in ordered) {
@@ -204,7 +414,7 @@ object Super8Mp4Encoder {
             }
         }
 
-        if (!preferSoftware) {
+        if (!preferSoftware && !onEmulator) {
             runCatching {
                 return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             }
@@ -262,11 +472,18 @@ object Super8Mp4Encoder {
         outputFile.parentFile?.mkdirs()
         if (outputFile.exists()) outputFile.delete()
 
+        data class QueuedSample(val data: ByteArray, val info: MediaCodec.BufferInfo)
+
         var muxer: MediaMuxer? = null
         var pendingFormat: MediaFormat? = null
+        var pendingCodecConfig: ByteArray? = null
         var trackIndex = -1
         var muxerStarted = false
+        var muxerStopped = false
+        var muxerStopAttempted = false
+        var pendingFirstSample: QueuedSample? = null
         var writtenSamples = 0L
+        var firstPtsUs = -1L
         var lastPtsUs = -1L
         val bufferInfo = MediaCodec.BufferInfo()
         val scaledBmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
@@ -275,10 +492,43 @@ object Super8Mp4Encoder {
         val dstRect = Rect(0, 0, targetW, targetH)
         val argbPixels = IntArray(targetW * targetH)
 
+        fun writeSampleToMuxer(data: ByteBuffer, info: MediaCodec.BufferInfo) {
+            if (!muxerStarted) {
+                val fmt = applyAvcCsdIfMissing(pendingFormat ?: codec.outputFormat, pendingCodecConfig)
+                val createdMuxer = MediaMuxer(
+                    outputFile.absolutePath,
+                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                ).apply {
+                    setOrientationHint(0)
+                }
+                trackIndex = createdMuxer.addTrack(fmt)
+                createdMuxer.start()
+                muxer = createdMuxer
+                muxerStarted = true
+                muxerStopped = false
+                muxerStopAttempted = false
+            }
+            val (originPts, normalizedPts) = normalizeMuxerPtsUs(
+                rawPtsUs = info.presentationTimeUs,
+                firstPtsUs = firstPtsUs,
+                lastWrittenPtsUs = lastPtsUs
+            )
+            firstPtsUs = originPts
+            lastPtsUs = normalizedPts
+            info.presentationTimeUs = normalizedPts
+            muxer?.writeSampleData(trackIndex, data, info)
+            writtenSamples++
+        }
+
+        fun flushPendingFirstSampleIfNeeded() {
+            val first = pendingFirstSample ?: return
+            pendingFirstSample = null
+            writeSampleToMuxer(copyDirectBuffer(first.data), first.info)
+        }
+
         fun drainYuvEncoder(endOfStream: Boolean) {
-            val mux = muxer ?: return
             var tryAgainLoops = 0
-            val maxLoops = if (writtenSamples == 0L) 80 else 150
+            val maxLoops = if (writtenSamples == 0L && pendingFirstSample == null) 300 else 250
             while (true) {
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
                 when {
@@ -295,25 +545,48 @@ object Super8Mp4Encoder {
                     outIdx >= 0 -> {
                         tryAgainLoops = 0
                         val encoded = codec.getOutputBuffer(outIdx)
-                        if (encoded != null) {
-                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                                bufferInfo.size = 0
-                            }
-                            if (bufferInfo.size > 0) {
-                                if (!muxerStarted) {
-                                    val fmt = pendingFormat ?: codec.outputFormat
-                                    trackIndex = mux.addTrack(fmt)
-                                    mux.start()
-                                    muxerStarted = true
-                                }
+                        if (encoded != null &&
+                            bufferInfo.size > 0 &&
+                            bufferInfo.offset >= 0 &&
+                            bufferInfo.offset + bufferInfo.size <= encoded.capacity()
+                        ) {
+                            val isCodecConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            val isKeyFrame = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            if (isCodecConfig) {
                                 encoded.position(bufferInfo.offset)
                                 encoded.limit(bufferInfo.offset + bufferInfo.size)
-                                if (bufferInfo.presentationTimeUs <= lastPtsUs) {
-                                    bufferInfo.presentationTimeUs = lastPtsUs + 1L
+                                val cfg = ByteArray(bufferInfo.size)
+                                encoded.get(cfg)
+                                pendingCodecConfig = cfg
+                                if (!isKeyFrame) {
+                                    bufferInfo.size = 0
                                 }
-                                lastPtsUs = bufferInfo.presentationTimeUs
-                                mux.writeSampleData(trackIndex, encoded, bufferInfo)
-                                writtenSamples++
+                            }
+                            if (bufferInfo.size > 0) {
+                                if (!muxerStarted && pendingFirstSample == null && !isKeyFrame) {
+                                    // Wait for the first keyframe before starting MediaMuxer
+                                } else {
+                                    val cleanFlags = toMuxerSampleFlags(bufferInfo.flags)
+                                    val samplePtsUs = bufferInfo.presentationTimeUs.coerceAtLeast(0L)
+                                    encoded.position(bufferInfo.offset)
+                                    encoded.limit(bufferInfo.offset + bufferInfo.size)
+                                    if (!muxerStarted && pendingFirstSample == null) {
+                                        val copy = ByteArray(bufferInfo.size)
+                                        encoded.get(copy)
+                                        val copyInfo = MediaCodec.BufferInfo().apply {
+                                            set(0, copy.size, samplePtsUs, cleanFlags)
+                                        }
+                                        pendingFirstSample = QueuedSample(copy, copyInfo)
+                                    } else if (pendingFormat == null && pendingCodecConfig == null && !muxerStarted && !endOfStream) {
+                                        // Wait for INFO_OUTPUT_FORMAT_CHANGED or CODEC_CONFIG so CSD is ready
+                                    } else {
+                                        flushPendingFirstSampleIfNeeded()
+                                        val sampleInfo = MediaCodec.BufferInfo().apply {
+                                            set(bufferInfo.offset, bufferInfo.size, samplePtsUs, cleanFlags)
+                                        }
+                                        writeSampleToMuxer(encoded, sampleInfo)
+                                    }
+                                }
                             }
                         }
                         codec.releaseOutputBuffer(outIdx, false)
@@ -323,14 +596,24 @@ object Super8Mp4Encoder {
                     }
                 }
             }
+            if (endOfStream && pendingFirstSample != null) {
+                val single = pendingFirstSample!!
+                flushPendingFirstSampleIfNeeded()
+                val secondInfo = MediaCodec.BufferInfo().apply {
+                    set(
+                        0,
+                        single.data.size,
+                        single.info.presentationTimeUs + 1_000_000L / normalizedFps,
+                        single.info.flags
+                    )
+                }
+                writeSampleToMuxer(copyDirectBuffer(single.data), secondInfo)
+            }
         }
 
         return try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
-            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
-                setOrientationHint(0)
-            }
 
             val expandedPaths = if (framePaths.size == 1) listOf(framePaths[0], framePaths[0]) else framePaths
             var frameIdx = 0L
@@ -349,7 +632,7 @@ object Super8Mp4Encoder {
                     drainYuvEncoder(endOfStream = false)
                     val inIdx = codec.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {
-                        val ptsUs = frameIdx * 1_000_000L / normalizedFps
+                        val ptsUs = (frameIdx + 1L) * 1_000_000L / normalizedFps
                         val image = runCatching { codec.getInputImage(inIdx) }.getOrNull()
                         val bytesWritten = if (image != null) {
                             fillYuvImageFromArgb(image, argbPixels, targetW, targetH)
@@ -378,7 +661,7 @@ object Super8Mp4Encoder {
                 drainYuvEncoder(endOfStream = false)
                 val inIdx = codec.dequeueInputBuffer(10_000L)
                 if (inIdx >= 0) {
-                    val ptsUs = frameIdx * 1_000_000L / normalizedFps
+                    val ptsUs = (frameIdx + 1L) * 1_000_000L / normalizedFps
                     codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     eosQueued = true
                 } else {
@@ -386,19 +669,32 @@ object Super8Mp4Encoder {
                 }
             }
             drainYuvEncoder(endOfStream = true)
-            writtenSamples > 0L && outputFile.exists() && outputFile.length() > 0L
+            if (muxerStarted && !muxerStopped && !muxerStopAttempted) {
+                muxerStopAttempted = true
+                muxer?.stop()
+                muxerStopped = true
+            }
+            muxerStopped && writtenSamples > 0L && outputFile.exists() && outputFile.length() > 0L
         } catch (t: Throwable) {
             Log.e(TAG, "ByteBuffer YUV420 fallback encoding failed", t)
             false
         } finally {
             scaledBmp.recycle()
+            pendingFirstSample = null
             runCatching { codec.stop() }
             runCatching { codec.release() }
-            runCatching {
-                if (muxerStarted && writtenSamples > 0L) muxer?.stop()
+            if (muxerStarted && !muxerStopped && !muxerStopAttempted) {
+                muxerStopAttempted = true
+                runCatching {
+                    muxer?.stop()
+                    muxerStopped = true
+                }.onFailure { err ->
+                    Log.e(TAG, "Failed stopping YUV fallback MediaMuxer", err)
+                }
             }
             runCatching { muxer?.release() }
-            if (writtenSamples == 0L || !outputFile.exists() || outputFile.length() == 0L) {
+            muxer = null
+            if (!muxerStopped || writtenSamples == 0L || !outputFile.exists() || outputFile.length() == 0L) {
                 runCatching { outputFile.delete() }
             }
         }
@@ -492,12 +788,22 @@ object Super8Mp4Encoder {
             Thread(runnable, "Super8EglEncoder").apply { isDaemon = true }
         }
 
+        private data class PendingSample(val data: ByteArray, val info: MediaCodec.BufferInfo)
+
         private var encoder: MediaCodec? = null
         private var inputSurface: Surface? = null
         private var muxer: MediaMuxer? = null
         private var pendingOutputFormat: MediaFormat? = null
+        private var pendingCodecConfig: ByteArray? = null
+        private var pendingFirstSample: PendingSample? = null
         private var trackIndex = -1
         private var muxerStarted = false
+        private var muxerStopped = false
+        private var muxerStopAttempted = false
+
+        @Volatile
+        var usedSoftwareEncoder: Boolean = false
+            private set
 
         private var useCanvasFallback = false
         private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -560,6 +866,7 @@ object Super8Mp4Encoder {
         private val bufferInfo = MediaCodec.BufferInfo()
         private var frameIndex = 0L
         private var writtenSamples = 0L
+        private var firstPtsUs = -1L
         private var lastPtsUs = -1L
         private val canvasPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val destRect = Rect(0, 0, this.width, this.height)
@@ -678,6 +985,7 @@ object Super8Mp4Encoder {
                 }
             }
             frameIndex++
+            drainEncoder(enc, endOfStream = false)
         }
 
         private fun finishOnThread(): Boolean {
@@ -689,19 +997,25 @@ object Super8Mp4Encoder {
                 }
                 enc.signalEndOfInputStream()
                 drainEncoder(enc, endOfStream = true)
-                writtenSamples > 0L && outputFile.exists() && outputFile.length() > 0L
+                if (muxerStarted && !muxerStopped && !muxerStopAttempted) {
+                    muxerStopAttempted = true
+                    muxer?.stop()
+                    muxerStopped = true
+                }
+                muxerStopped && writtenSamples > 0L && outputFile.exists() && outputFile.length() > 0L
             } catch (t: Throwable) {
-                Log.e(TAG, "Error draining MP4 encoder on finish", t)
+                Log.e(TAG, "Error finishing MP4 encoder", t)
                 false
             } finally {
                 releaseInternal()
-                if (!outputFile.exists() || outputFile.length() == 0L || writtenSamples == 0L) {
+                if (!muxerStopped || !outputFile.exists() || outputFile.length() == 0L || writtenSamples == 0L) {
                     runCatching { outputFile.delete() }
                 }
             }
         }
 
         private fun abortOnThread() {
+            pendingFirstSample = null
             releaseInternal()
             runCatching { outputFile.delete() }
         }
@@ -737,22 +1051,28 @@ object Super8Mp4Encoder {
                     preferSoftware = preferSoftwareEncoder
                 ) ?: return false
                 encoder = codec
+                usedSoftwareEncoder = runCatching { isSoftwareCodec(codec.codecInfo) }.getOrDefault(preferSoftwareEncoder)
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 inputSurface = codec.createInputSurface()
                 codec.start()
 
-                muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
-                    setOrientationHint(0)
-                }
+                // Defer MediaMuxer creation until a keyframe + next sample are ready
+                // so aborted or 0-sample runs never touch MediaMuxer/MPEG4Writer.
+                muxer = null
                 pendingOutputFormat = null
+                pendingCodecConfig = null
+                pendingFirstSample = null
                 trackIndex = -1
                 muxerStarted = false
+                muxerStopped = false
+                muxerStopAttempted = false
                 frameIndex = 0L
                 writtenSamples = 0L
+                firstPtsUs = -1L
                 lastPtsUs = -1L
                 true
             } catch (t: Throwable) {
-                Log.e(TAG, "Failed to init MediaCodec/MediaMuxer (preferSoftware=$preferSoftwareEncoder)", t)
+                Log.e(TAG, "Failed to init MediaCodec (preferSoftware=$preferSoftwareEncoder)", t)
                 false
             }
         }
@@ -767,25 +1087,43 @@ object Super8Mp4Encoder {
                 if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) return false
                 eglInitialized = true
 
-                val config = chooseEglConfig(withRecordableFlag = true)
-                    ?: chooseEglConfig(withRecordableFlag = false)
-                    ?: return false
-
-                val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
-                eglContext = EGL14.eglCreateContext(
-                    eglDisplay,
-                    config,
-                    EGL14.EGL_NO_CONTEXT,
-                    contextAttribs,
-                    0
+                val attempts = listOf(
+                    true to 8,
+                    false to 8,
+                    false to 0
                 )
-                if (eglContext === EGL14.EGL_NO_CONTEXT) return false
+                var ready = false
+                for ((withRecordableFlag, alphaSize) in attempts) {
+                    val config = chooseEglConfig(withRecordableFlag = withRecordableFlag, alphaSize = alphaSize)
+                        ?: continue
+                    val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+                    val ctx = EGL14.eglCreateContext(
+                        eglDisplay,
+                        config,
+                        EGL14.EGL_NO_CONTEXT,
+                        contextAttribs,
+                        0
+                    )
+                    if (ctx === EGL14.EGL_NO_CONTEXT) continue
 
-                val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
-                eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, surface, surfaceAttribs, 0)
-                if (eglSurface === EGL14.EGL_NO_SURFACE) return false
+                    val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
+                    val winSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, surface, surfaceAttribs, 0)
+                    if (winSurface === EGL14.EGL_NO_SURFACE) {
+                        EGL14.eglDestroyContext(eglDisplay, ctx)
+                        continue
+                    }
 
-                if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false
+                    if (!EGL14.eglMakeCurrent(eglDisplay, winSurface, winSurface, ctx)) {
+                        EGL14.eglDestroySurface(eglDisplay, winSurface)
+                        EGL14.eglDestroyContext(eglDisplay, ctx)
+                        continue
+                    }
+                    eglContext = ctx
+                    eglSurface = winSurface
+                    ready = true
+                    break
+                }
+                if (!ready) return false
 
                 initGlObjects()
                 true
@@ -795,13 +1133,13 @@ object Super8Mp4Encoder {
             }
         }
 
-        private fun chooseEglConfig(withRecordableFlag: Boolean): EGLConfig? {
+        private fun chooseEglConfig(withRecordableFlag: Boolean, alphaSize: Int): EGLConfig? {
             val attribs = if (withRecordableFlag) {
                 intArrayOf(
                     EGL14.EGL_RED_SIZE, 8,
                     EGL14.EGL_GREEN_SIZE, 8,
                     EGL14.EGL_BLUE_SIZE, 8,
-                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, alphaSize,
                     EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
                     EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
                     EGL_RECORDABLE_ANDROID, 1,
@@ -812,7 +1150,7 @@ object Super8Mp4Encoder {
                     EGL14.EGL_RED_SIZE, 8,
                     EGL14.EGL_GREEN_SIZE, 8,
                     EGL14.EGL_BLUE_SIZE, 8,
-                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, alphaSize,
                     EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
                     EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
                     EGL14.EGL_NONE
@@ -923,8 +1261,10 @@ object Super8Mp4Encoder {
                     // 2. Light leaks dinamis di tepi kiri & kanan menggunakan fungsi sinus terhadap uTimeSec
                     float leftEdge = smoothstep(0.28, 0.0, vFilmTexCoord.x);
                     float rightEdge = smoothstep(0.72, 1.0, vFilmTexCoord.x);
-                    float leftPulse = pow(max(0.0, sin(uTimeSec * 1.15 + 0.4)), 3.0);
-                    float rightPulse = pow(max(0.0, sin(uTimeSec * 0.85 + 2.6)), 3.0);
+                    float leftSin = max(0.0, sin(uTimeSec * 1.15 + 0.4));
+                    float rightSin = max(0.0, sin(uTimeSec * 0.85 + 2.6));
+                    float leftPulse = leftSin * leftSin * leftSin;
+                    float rightPulse = rightSin * rightSin * rightSin;
                     vec3 leftLeak = vec3(1.0, 0.48, 0.12) * (leftEdge * leftPulse * 0.28);
                     vec3 rightLeak = vec3(1.0, 0.62, 0.20) * (rightEdge * rightPulse * 0.22);
 
@@ -1224,9 +1564,9 @@ object Super8Mp4Encoder {
             return try {
                 var decodedOne = false
                 var attempts = 0
-                val budgetMs = if (!overlayFrameReady) 500L else 90L
+                val budgetMs = if (!overlayFrameReady) 700L else 120L
                 val deadlineMs = System.currentTimeMillis() + budgetMs
-                while (!decodedOne && attempts < 60 && System.currentTimeMillis() < deadlineMs) {
+                while (!decodedOne && attempts < 120 && System.currentTimeMillis() < deadlineMs) {
                     attempts++
                     if (!overlayInputEos) {
                         val inIdx = decoder.dequeueInputBuffer(2_000L)
@@ -1251,7 +1591,7 @@ object Super8Mp4Encoder {
                         }
                     }
 
-                    val outIdx = decoder.dequeueOutputBuffer(overlayBufferInfo, 5_000L)
+                    val outIdx = decoder.dequeueOutputBuffer(overlayBufferInfo, 2_000L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
@@ -1407,10 +1747,47 @@ object Super8Mp4Encoder {
             }
         }
 
+        private fun writeSampleToMuxer(
+            enc: MediaCodec,
+            data: ByteBuffer,
+            info: MediaCodec.BufferInfo
+        ) {
+            if (!muxerStarted) {
+                val fmt = applyAvcCsdIfMissing(pendingOutputFormat ?: enc.outputFormat, pendingCodecConfig)
+                val createdMuxer = MediaMuxer(
+                    outputFile.absolutePath,
+                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                ).apply {
+                    setOrientationHint(0)
+                }
+                trackIndex = createdMuxer.addTrack(fmt)
+                createdMuxer.start()
+                muxer = createdMuxer
+                muxerStarted = true
+                muxerStopped = false
+                muxerStopAttempted = false
+            }
+            val (originPts, normalizedPts) = normalizeMuxerPtsUs(
+                rawPtsUs = info.presentationTimeUs,
+                firstPtsUs = firstPtsUs,
+                lastWrittenPtsUs = lastPtsUs
+            )
+            firstPtsUs = originPts
+            lastPtsUs = normalizedPts
+            info.presentationTimeUs = normalizedPts
+            muxer?.writeSampleData(trackIndex, data, info)
+            writtenSamples++
+        }
+
+        private fun flushPendingFirstSampleIfNeeded(enc: MediaCodec) {
+            val first = pendingFirstSample ?: return
+            pendingFirstSample = null
+            writeSampleToMuxer(enc, copyDirectBuffer(first.data), first.info)
+        }
+
         private fun drainEncoder(enc: MediaCodec, endOfStream: Boolean) {
-            val mux = muxer ?: return
             var tryAgainLoops = 0
-            val maxTryAgainLoops = if (writtenSamples == 0L) 60 else 150
+            val maxTryAgainLoops = if (writtenSamples == 0L && pendingFirstSample == null) 300 else 250
             while (true) {
                 val outputIndex = enc.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
                 when {
@@ -1427,28 +1804,52 @@ object Super8Mp4Encoder {
                     outputIndex >= 0 -> {
                         tryAgainLoops = 0
                         val encodedData = enc.getOutputBuffer(outputIndex)
-                        if (encodedData != null) {
-                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                                bufferInfo.size = 0
-                            }
-                            if (bufferInfo.size > 0) {
-                                if (!muxerStarted) {
-                                    val fmt = pendingOutputFormat ?: enc.outputFormat
-                                    trackIndex = mux.addTrack(fmt)
-                                    mux.start()
-                                    muxerStarted = true
-                                }
+                        if (encodedData != null &&
+                            bufferInfo.size > 0 &&
+                            bufferInfo.offset >= 0 &&
+                            bufferInfo.offset + bufferInfo.size <= encodedData.capacity()
+                        ) {
+                            val isCodecConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            val isKeyFrame = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            if (isCodecConfig) {
                                 encodedData.position(bufferInfo.offset)
                                 encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                                if (useCanvasFallback) {
-                                    bufferInfo.presentationTimeUs = writtenSamples * 1_000_000L / fps
+                                val cfg = ByteArray(bufferInfo.size)
+                                encodedData.get(cfg)
+                                pendingCodecConfig = cfg
+                                if (!isKeyFrame) {
+                                    bufferInfo.size = 0
                                 }
-                                if (bufferInfo.presentationTimeUs <= lastPtsUs) {
-                                    bufferInfo.presentationTimeUs = lastPtsUs + 1L
+                            }
+                            if (bufferInfo.size > 0) {
+                                if (!muxerStarted && pendingFirstSample == null && !isKeyFrame) {
+                                    // Wait for first keyframe before initializing MediaMuxer
+                                } else {
+                                    val cleanFlags = toMuxerSampleFlags(bufferInfo.flags)
+                                    val rawPtsUs = if (useCanvasFallback) {
+                                        (writtenSamples + if (pendingFirstSample != null) 1L else 0L) * 1_000_000L / fps
+                                    } else {
+                                        bufferInfo.presentationTimeUs.coerceAtLeast(0L)
+                                    }
+                                    encodedData.position(bufferInfo.offset)
+                                    encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                                    if (!muxerStarted && pendingFirstSample == null) {
+                                        val copy = ByteArray(bufferInfo.size)
+                                        encodedData.get(copy)
+                                        val copyInfo = MediaCodec.BufferInfo().apply {
+                                            set(0, copy.size, rawPtsUs, cleanFlags)
+                                        }
+                                        pendingFirstSample = PendingSample(copy, copyInfo)
+                                    } else if (pendingOutputFormat == null && pendingCodecConfig == null && !muxerStarted && !endOfStream) {
+                                        // Wait for INFO_OUTPUT_FORMAT_CHANGED or CODEC_CONFIG so CSD is ready
+                                    } else {
+                                        flushPendingFirstSampleIfNeeded(enc)
+                                        val sampleInfo = MediaCodec.BufferInfo().apply {
+                                            set(bufferInfo.offset, bufferInfo.size, rawPtsUs, cleanFlags)
+                                        }
+                                        writeSampleToMuxer(enc, encodedData, sampleInfo)
+                                    }
                                 }
-                                lastPtsUs = bufferInfo.presentationTimeUs
-                                mux.writeSampleData(trackIndex, encodedData, bufferInfo)
-                                writtenSamples++
                             }
                         }
                         enc.releaseOutputBuffer(outputIndex, false)
@@ -1457,6 +1858,19 @@ object Super8Mp4Encoder {
                         }
                     }
                 }
+            }
+            if (endOfStream && pendingFirstSample != null) {
+                val single = pendingFirstSample!!
+                flushPendingFirstSampleIfNeeded(enc)
+                val secondInfo = MediaCodec.BufferInfo().apply {
+                    set(
+                        0,
+                        single.data.size,
+                        single.info.presentationTimeUs + 1_000_000L / fps,
+                        single.info.flags
+                    )
+                }
+                writeSampleToMuxer(enc, copyDirectBuffer(single.data), secondInfo)
             }
         }
 
@@ -1575,9 +1989,15 @@ object Super8Mp4Encoder {
                 inputSurface?.release()
             }
             inputSurface = null
-            runCatching {
-                if (muxerStarted && writtenSamples > 0L) {
+            pendingFirstSample = null
+            pendingCodecConfig = null
+            if (muxerStarted && !muxerStopped && !muxerStopAttempted) {
+                muxerStopAttempted = true
+                runCatching {
                     muxer?.stop()
+                    muxerStopped = true
+                }.onFailure { err ->
+                    Log.e(TAG, "Failed stopping MediaMuxer cleanly", err)
                 }
             }
             runCatching {
@@ -1585,6 +2005,8 @@ object Super8Mp4Encoder {
             }
             muxer = null
             muxerStarted = false
+            muxerStopped = false
+            muxerStopAttempted = false
             pendingOutputFormat = null
             trackIndex = -1
         }

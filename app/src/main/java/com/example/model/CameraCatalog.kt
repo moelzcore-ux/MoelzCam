@@ -268,6 +268,30 @@ object CameraCatalog {
             filterPreset = FilmPresetId.SUPER8_WARM_GRAIN,
             developDurationMs = 7000L,
             isVideoCamera = true
+        ),
+        CameraSpec(
+            id = "gr-d",
+            name = "GR D",
+            inspiration = "Inspired by Ricoh GR Digital",
+            formatLabel = "28mm Street Compact",
+            lensLabel = "28mm f/2.8 GR Lens",
+            filmLabel = "POS / HC-BW",
+            description = "28mm Street Compact with matte minimalist controls, tap-to-focus reticle, vertical EV slider, Positive Film (POS) & High-Contrast B&W (HC-BW) tones, and Photo/Video capture.",
+            categories = setOf(CameraCategory.THIRTY_FIVE_MM, CameraCategory.SPECIAL, CameraCategory.VIDEO),
+            ratios = listOf(
+                AspectRatioOption.RATIO_3_2,
+                AspectRatioOption.RATIO_4_3,
+                AspectRatioOption.RATIO_1_1,
+                AspectRatioOption.RATIO_16_9
+            ),
+            controls = listOf(
+                CameraControlType.FORMAT_SWITCH,
+                CameraControlType.EV_DIAL,
+                CameraControlType.VIDEO_RECORD
+            ),
+            filterPreset = FilmPresetId.GR_D_POS,
+            developDurationMs = 4500L,
+            isVideoCamera = false
         )
     )
 

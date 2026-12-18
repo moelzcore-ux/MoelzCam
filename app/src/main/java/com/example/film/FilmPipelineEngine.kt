@@ -60,6 +60,8 @@ object FilmPipelineEngine {
             controls.portraitMode -> FilmEffects.applyRadialSoftness(cropped, amount = 0.72f, sharpCenterRadius = 0.34f)
             spec.id == "135-m6" && controls.is52mmLens ->
                 FilmEffects.applyRadialSoftness(cropped, amount = 0.45f, sharpCenterRadius = 0.38f)
+            profile.insAPolaroidScan ->
+                InsAPolaroidTone.applyFullFrameAnalogSoftness(cropped, InsAPolaroidTone.SOFTNESS_BLEND)
             profile.softFocusAmount > 0f ->
                 FilmEffects.applyRadialSoftness(cropped, amount = profile.softFocusAmount, sharpCenterRadius = 0.25f)
             profile.edgeSoftnessAmount > 0f ->

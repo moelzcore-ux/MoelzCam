@@ -11,13 +11,16 @@ import android.graphics.Shader
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.CustomCameraRepository
 import com.example.data.MediaStoreExporter
 import com.example.data.MoelzDatabase
 import com.example.data.PhotoEntity
 import com.example.data.SettingsRepository
 import com.example.film.FilmEffects
 import com.example.film.FilmPipelineEngine
+import com.example.film.FilmRollCatalog
 import com.example.film.ShutterSoundEngine
+import com.example.film.StandardMp4Encoder
 import com.example.film.Super8Mp4Encoder
 import com.example.model.CameraCatalog
 import com.example.model.CameraCategory
@@ -25,6 +28,7 @@ import com.example.model.CameraControlState
 import com.example.model.CameraSpec
 import com.example.model.CapturedPhoto
 import com.example.model.ColorFlashGel
+import com.example.model.CustomCameraProfile
 import com.example.model.InsALensAttachment
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +60,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     private val db = MoelzDatabase.getInstance(application)
     private val photoDao = db.photoDao()
     private val settingsRepo = SettingsRepository(application)
+    private val customCameraRepo = CustomCameraRepository(application)
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -63,12 +68,23 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     private val _selectedCategory = MutableStateFlow(CameraCategory.ALL)
     val selectedCategory: StateFlow<CameraCategory> = _selectedCategory.asStateFlow()
 
+    val customProfiles: StateFlow<List<CustomCameraProfile>> = customCameraRepo.observeAll()
+        .map { list ->
+            FilmRollCatalog.updateCustomProfiles(list.associate { it.id to it.toFilmStockProfile() })
+            list
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allCameras: StateFlow<List<CameraSpec>> = customProfiles
+        .map { custom -> CameraCatalog.cameras + custom.map { it.toCameraSpec() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CameraCatalog.cameras)
+
     val activeCameraId: StateFlow<String> = settingsRepo.activeCameraId
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CameraCatalog.cameras.first().id)
 
-    val activeCamera: StateFlow<CameraSpec> = activeCameraId
-        .map { CameraCatalog.byId(it) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CameraCatalog.cameras.first())
+    val activeCamera: StateFlow<CameraSpec> = combine(activeCameraId, allCameras) { id, cams ->
+        cams.firstOrNull { it.id == id } ?: cams.first()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CameraCatalog.cameras.first())
 
     val favoriteCameraIds: StateFlow<Set<String>> = settingsRepo.favoriteCameraIds
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
@@ -76,10 +92,11 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     val filteredCameras: StateFlow<List<CameraSpec>> = combine(
         _searchQuery,
         _selectedCategory,
-        favoriteCameraIds
-    ) { query, cat, favIds ->
+        favoriteCameraIds,
+        allCameras
+    ) { query, cat, favIds, cams ->
         val q = query.trim().lowercase()
-        CameraCatalog.cameras.filter { cam ->
+        cams.filter { cam ->
             val matchesCat = when (cat) {
                 CameraCategory.ALL -> true
                 CameraCategory.FAVORITES -> cam.id in favIds
@@ -98,7 +115,9 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
         .stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5000),
-            CameraCatalog.cameras.associate { it.id to CameraControlState(it.id) }
+            CameraCatalog.cameras.associate {
+                it.id to CameraControlState(it.id, filmRollId = if (it.id == "gr-d") "pos" else "xpro_slide")
+            }
         )
 
     val photos: StateFlow<List<CapturedPhoto>> = photoDao.observeAll()
@@ -118,6 +137,9 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     private val _super8RecordingSeconds = MutableStateFlow<Float?>(null)
     val super8RecordingSeconds: StateFlow<Float?> = _super8RecordingSeconds.asStateFlow()
 
+    private val _basicVideoRecordingSeconds = MutableStateFlow<Float?>(null)
+    val basicVideoRecordingSeconds: StateFlow<Float?> = _basicVideoRecordingSeconds.asStateFlow()
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -127,6 +149,8 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     private var bufferedRawFrames = mutableListOf<Bitmap>()
     private var bufferedCameraId: String? = null
     private var super8Frames = mutableListOf<Deferred<ByteArray>>()
+    private var basicVideoFrames = mutableListOf<Deferred<ByteArray>>()
+    private var basicVideoCameraId: String? = null
     private val inFlightExports = mutableSetOf<String>()
     private var developingLoopJob: Job? = null
 
@@ -141,7 +165,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                 delay(150L)
                 val currentDeveloping = photos.value.filter { it.isDeveloping }
                 for (photo in currentDeveloping) {
-                    val spec = CameraCatalog.byId(photo.cameraId)
+                    val spec = resolveCameraSpec(photo.cameraId)
                     val step = 150f / spec.developDurationMs.toFloat()
                     val next = (photo.developProgress + step).coerceAtMost(1f)
                     val stillDeveloping = next < 1f
@@ -198,8 +222,37 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
         updateControls(activeCamera.value.id) { it.copy(filmRollId = filmRollId) }
     }
 
+    private fun resolveCameraSpec(cameraId: String): CameraSpec =
+        allCameras.value.firstOrNull { it.id == cameraId } ?: CameraCatalog.byId(cameraId)
+
+    fun saveCustomCamera(profile: CustomCameraProfile, onSaved: (() -> Unit)? = null) {
+        val clean = profile.normalized()
+        viewModelScope.launch {
+            customCameraRepo.save(clean)
+            val updatedMap = customProfiles.value
+                .associate { it.id to it.toFilmStockProfile() }
+                .toMutableMap()
+            updatedMap[clean.id] = clean.toFilmStockProfile()
+            FilmRollCatalog.updateCustomProfiles(updatedMap)
+            settingsRepo.setActiveCameraId(clean.id)
+            _toastMessage.value = "Saved camera \"${clean.name}\""
+            onSaved?.invoke()
+        }
+    }
+
+    fun deleteCustomCamera(cameraId: String) {
+        viewModelScope.launch {
+            customCameraRepo.delete(cameraId)
+            if (activeCameraId.value == cameraId) {
+                settingsRepo.setActiveCameraId(CameraCatalog.cameras.first().id)
+            }
+            _toastMessage.value = "Deleted custom camera"
+        }
+    }
+
     fun updateControls(cameraId: String, transform: (CameraControlState) -> CameraControlState) {
-        val current = controlsByCamera.value[cameraId] ?: CameraControlState(cameraId)
+        val defaultRoll = if (cameraId == "gr-d") "pos" else "xpro_slide"
+        val current = controlsByCamera.value[cameraId] ?: CameraControlState(cameraId, filmRollId = defaultRoll)
         val updated = transform(current)
         ShutterSoundEngine.playDialTick()
         viewModelScope.launch {
@@ -219,7 +272,8 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
 
     fun onRawPhotoCaptured(rawBitmap: Bitmap) {
         val spec = activeCamera.value
-        val controls = controlsByCamera.value[spec.id] ?: CameraControlState(spec.id)
+        val defaultRoll = if (spec.id == "gr-d") "pos" else "xpro_slide"
+        val controls = controlsByCamera.value[spec.id] ?: CameraControlState(spec.id, filmRollId = defaultRoll)
         val isHeavy = spec.id in setOf("503cw", "lf", "120-m7", "67")
         ShutterSoundEngine.playMechanicalShutter(isHeavyMediumFormat = isHeavy)
 
@@ -417,7 +471,8 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                                 framePaths = paths,
                                 outputFile = mp4File,
                                 fps = fps,
-                                context = getApplication()
+                                context = getApplication(),
+                                skipSurfaceSoftwareRetry = (mp4Writer?.usedSoftwareEncoder == true)
                             )
                         }
                         paths to mp4Ok
@@ -446,6 +501,133 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                 )
                 photoDao.upsert(PhotoEntity.fromDomain(photo))
                 _toastMessage.value = "VID 8 reel developing (${savedPaths.size} frames @ $fps fps)"
+            } finally {
+                _isProcessingShot.value = false
+            }
+        }
+    }
+
+    // --- GR D & Custom Camera Basic Video Recording (standalone StandardMp4Encoder) ---
+    fun startBasicVideoRecording() {
+        basicVideoFrames.clear()
+        basicVideoCameraId = activeCamera.value.id
+        _basicVideoRecordingSeconds.value = 0f
+    }
+
+    fun appendBasicVideoRawFrame(frame: Bitmap) {
+        if (_basicVideoRecordingSeconds.value == null) return
+        if (basicVideoFrames.size >= 450) return
+        val camId = basicVideoCameraId ?: activeCamera.value.id
+        val spec = resolveCameraSpec(camId)
+        val controls = controlsByCamera.value[camId]
+            ?: CameraControlState(camId, filmRollId = if (camId == "gr-d") "pos" else "xpro_slide")
+        val ratioOption = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }
+        val (targetW, targetH) = StandardMp4Encoder.resolveOutputSize(ratioOption)
+        val job = viewModelScope.async(Dispatchers.Default) {
+            val scaled = FilmPipelineEngine.cropToAspectAndScale(
+                frame,
+                targetW.toFloat() / targetH.toFloat(),
+                maxOf(targetW, targetH)
+            )
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 86, baos)
+            if (scaled !== frame) scaled.recycle()
+            baos.toByteArray()
+        }
+        basicVideoFrames.add(job)
+    }
+
+    fun updateBasicVideoElapsed(seconds: Float) {
+        _basicVideoRecordingSeconds.value = seconds
+    }
+
+    fun finishBasicVideoRecording() {
+        val pending = basicVideoFrames.toList()
+        val camId = basicVideoCameraId ?: activeCamera.value.id
+        basicVideoFrames.clear()
+        basicVideoCameraId = null
+        _basicVideoRecordingSeconds.value = null
+        if (pending.isEmpty()) return
+
+        val spec = resolveCameraSpec(camId)
+        val defaultRoll = if (camId == "gr-d") "pos" else "xpro_slide"
+        val controls = controlsByCamera.value[camId] ?: CameraControlState(camId, filmRollId = defaultRoll)
+        val ratioOption = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }
+        val profile = FilmRollCatalog.resolveProfile(spec, controls.filmRollId)
+        val (outW, outH) = StandardMp4Encoder.resolveOutputSize(ratioOption)
+        val fps = 20
+
+        viewModelScope.launch {
+            _isProcessingShot.value = true
+            try {
+                val id = UUID.randomUUID().toString()
+                val now = System.currentTimeMillis()
+                val mp4File = MediaStoreExporter.getVideoAppFile(getApplication(), "clip_${spec.id}_$id.mp4")
+
+                val (savedPaths, mp4Ok) = withContext(Dispatchers.Default) {
+                    val compressed = pending.awaitAll()
+                    val gradedFrames = ArrayList<Bitmap>(compressed.size)
+                    val paths = ArrayList<String>(compressed.size)
+                    try {
+                        compressed.forEachIndexed { idx, bytes ->
+                            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@forEachIndexed
+                            val graded = StandardMp4Encoder.gradeVideoFrame(
+                                rawFrame = raw,
+                                width = outW,
+                                height = outH,
+                                profile = profile,
+                                evStep = controls.evStep,
+                                frameIndex = idx
+                            )
+                            raw.recycle()
+                            gradedFrames.add(graded)
+                            val jpg = MediaStoreExporter.saveBitmapToAppStorage(
+                                getApplication(),
+                                graded,
+                                "clip_${spec.id}_${id}_$idx.jpg"
+                            )
+                            paths.add(jpg.absolutePath)
+                        }
+                        val ok = StandardMp4Encoder.encodeBitmaps(
+                            frames = gradedFrames,
+                            outputFile = mp4File,
+                            width = outW,
+                            height = outH,
+                            fps = fps
+                        )
+                        paths to ok
+                    } finally {
+                        gradedFrames.forEach { if (!it.isRecycled) it.recycle() }
+                    }
+                }
+
+                if (savedPaths.isEmpty()) return@launch
+                val toneTag = when {
+                    spec.id == "gr-d" && controls.filmRollId == "hcbw" -> "HC-BW"
+                    spec.id == "gr-d" -> "POS"
+                    profile.isMonochrome -> "B&W"
+                    else -> "CLR"
+                }
+                val photo = CapturedPhoto(
+                    id = id,
+                    cameraId = spec.id,
+                    cameraName = spec.name,
+                    filePath = savedPaths.first(),
+                    originalSourcePath = if (mp4Ok) mp4File.absolutePath else null,
+                    createdAtMillis = now,
+                    developProgress = 0.08f,
+                    isDeveloping = true,
+                    isVideo = true,
+                    videoFramePaths = savedPaths,
+                    supportsLightbox = false,
+                    ratioLabel = "${ratioOption.label} • $toneTag MP4"
+                )
+                photoDao.upsert(PhotoEntity.fromDomain(photo))
+                _toastMessage.value = if (mp4Ok) {
+                    "${spec.name} video saving to Gallery"
+                } else {
+                    "${spec.name} clip captured (${savedPaths.size} frames)"
+                }
             } finally {
                 _isProcessingShot.value = false
             }
@@ -572,6 +754,7 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
             val existing = File(path)
             if (existing.exists() && existing.length() > 0L) return existing
         }
+        if (photo.cameraId != "vid-8") return null
         val fallbackFile = MediaStoreExporter.getVideoAppFile(getApplication(), "vid8_${photo.id}.mp4")
         if (fallbackFile.exists() && fallbackFile.length() > 0L) {
             photoDao.upsert(PhotoEntity.fromDomain(photo.copy(originalSourcePath = fallbackFile.absolutePath)))

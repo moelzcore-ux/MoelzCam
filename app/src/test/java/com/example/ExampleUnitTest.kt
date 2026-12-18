@@ -14,11 +14,11 @@ import org.junit.Test
 class ExampleUnitTest {
 
     @Test
-    fun catalogHasExactly18CamerasAndNoProhibitedTerms() {
+    fun catalogHas19CamerasIncludingGrDAndNoProhibitedTerms() {
         val cameras = CameraCatalog.cameras
-        assertEquals(18, cameras.size)
+        assertEquals(19, cameras.size)
         assertEquals("wide-17", cameras.first().id)
-        assertEquals("vid-8", cameras.last().id)
+        assertEquals("gr-d", cameras.last().id)
         assertFalse(cameras.any { it.id in setOf("2-35", "watch", "moon") })
 
         val bannedFull = listOf("lunar rabbits", "store", "$1.99")
@@ -88,5 +88,155 @@ class ExampleUnitTest {
         assertTrue(wide17Rolls[1].profile.sun400DaylightNegative)
         assertTrue(wide17Rolls[1].profile.edgeSoftnessAmount > 0f)
         assertEquals("xpro_slide", com.example.model.CameraControlState("wide-17").filmRollId)
+    }
+
+    @Test
+    fun super8EncoderDetectsCloudEmulatorsAndExtractsAnnexBCsd() {
+        assertTrue(
+            com.example.film.Super8Mp4Encoder.isEmulatorBuildProperties(
+                fingerprint = "Android/aosp_cf_x86_64_phone/vsoc_x86_64:15/AP3A/123:userdebug/dev-keys",
+                hardware = "cutf_cvm",
+                board = "cutf",
+                device = "vsoc_x86_64",
+                model = "Cuttlefish x86_64 phone",
+                product = "aosp_cf_x86_64_phone"
+            )
+        )
+        assertFalse(
+            com.example.film.Super8Mp4Encoder.isEmulatorBuildProperties(
+                fingerprint = "google/husky/husky:15/AP3A/123:user/release-keys",
+                hardware = "husky",
+                board = "husky",
+                device = "husky",
+                model = "Pixel 8 Pro",
+                product = "husky"
+            )
+        )
+
+        val annexB = byteArrayOf(
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte()
+        )
+        val (sps, pps) = com.example.film.Super8Mp4Encoder.parseAnnexBCsdBuffers(annexB)
+        assertTrue(sps != null && sps.size == 8 && (sps[4].toInt() and 0x1F) == 7)
+        assertTrue(pps != null && pps.size == 8 && (pps[4].toInt() and 0x1F) == 8)
+
+        val (origin0, pts0) = com.example.film.Super8Mp4Encoder.normalizeMuxerPtsUs(
+            rawPtsUs = 55_555L,
+            firstPtsUs = -1L,
+            lastWrittenPtsUs = -1L
+        )
+        assertEquals(55_555L, origin0)
+        assertEquals(0L, pts0)
+        val (_, pts1) = com.example.film.Super8Mp4Encoder.normalizeMuxerPtsUs(
+            rawPtsUs = 111_110L,
+            firstPtsUs = origin0,
+            lastWrittenPtsUs = pts0
+        )
+        assertEquals(55_555L, pts1)
+        val (_, ptsDup) = com.example.film.Super8Mp4Encoder.normalizeMuxerPtsUs(
+            rawPtsUs = 111_110L,
+            firstPtsUs = origin0,
+            lastWrittenPtsUs = pts1
+        )
+        assertEquals(55_556L, ptsDup)
+
+        assertEquals(
+            android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME,
+            com.example.film.Super8Mp4Encoder.toMuxerSampleFlags(
+                android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME or
+                    android.media.MediaCodec.BUFFER_FLAG_PARTIAL_FRAME or
+                    android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM
+            )
+        )
+        assertEquals(
+            0,
+            com.example.film.Super8Mp4Encoder.toMuxerSampleFlags(
+                android.media.MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+            )
+        )
+    }
+
+    @Test
+    fun grDProfilesAndCustomCameraJsonWorkCorrectly() {
+        val grD = CameraCatalog.byId("gr-d")
+        assertEquals("GR D", grD.name)
+        assertEquals("28mm Street Compact", grD.formatLabel)
+        assertEquals(
+            listOf(
+                AspectRatioOption.RATIO_3_2,
+                AspectRatioOption.RATIO_4_3,
+                AspectRatioOption.RATIO_1_1,
+                AspectRatioOption.RATIO_16_9
+            ),
+            grD.ratios
+        )
+
+        val grRolls = com.example.film.FilmRollCatalog.rollsForCamera("gr-d")
+        assertEquals(2, grRolls.size)
+        assertEquals("pos", grRolls[0].id)
+        assertEquals("POS", grRolls[0].shortLabel)
+        assertTrue(grRolls[0].profile.grPositiveFilm)
+        assertFalse(grRolls[0].profile.isMonochrome)
+        assertEquals("hcbw", grRolls[1].id)
+        assertEquals("HC-BW", grRolls[1].shortLabel)
+        assertTrue(grRolls[1].profile.grHighContrastBw)
+        assertTrue(grRolls[1].profile.isMonochrome)
+
+        val custom = com.example.model.CustomCameraProfile(
+            name = "MY GR",
+            subtitle = "Street 400",
+            defaultMode = com.example.model.CustomCameraMode.BOTH,
+            defaultRatio = AspectRatioOption.RATIO_1_1,
+            isMonochrome = true,
+            contrast = 0.6f,
+            saturation = -0.2f,
+            warmth = 0.3f,
+            tint = -0.1f,
+            shadowLift = 0.08f,
+            highlightRolloff = 0.4f,
+            grain = 0.7f,
+            vignette = 0.5f
+        )
+        val clamped = custom.copy(name = "  ", contrast = 5f, shadowLift = 0.9f, grain = -1f).normalized()
+        assertEquals("MY CAM", clamped.name)
+        assertEquals(1f, clamped.contrast, 0.001f)
+        assertEquals(0.2f, clamped.shadowLift, 0.001f)
+        assertEquals(0f, clamped.grain, 0.001f)
+        assertTrue(com.example.model.CustomCameraProfile.isCustomCameraId(custom.id))
+
+        val spec = custom.toCameraSpec()
+        assertEquals("MY GR", spec.name)
+        assertEquals(AspectRatioOption.RATIO_1_1, spec.ratios.first())
+        assertTrue(CameraCategory.VIDEO in spec.categories)
+        val film = custom.toFilmStockProfile()
+        assertTrue(film.isMonochrome)
+        assertEquals(0f, film.saturation, 0.001f)
+        assertTrue(film.grainCoarse)
+
+        assertEquals(1280 to 720, com.example.film.StandardMp4Encoder.resolveOutputSize(AspectRatioOption.RATIO_16_9))
+        assertEquals(1088 to 720, com.example.film.StandardMp4Encoder.resolveOutputSize(AspectRatioOption.RATIO_3_2))
+        assertEquals(960 to 720, com.example.film.StandardMp4Encoder.resolveOutputSize(AspectRatioOption.RATIO_4_3))
+        assertEquals(720 to 720, com.example.film.StandardMp4Encoder.resolveOutputSize(AspectRatioOption.RATIO_1_1))
+        val (origin, pts0) = com.example.film.StandardMp4Encoder.normalizeMuxerPtsUs(100_000L, -1L, -1L)
+        assertEquals(0L, pts0)
+        assertEquals(50_000L, com.example.film.StandardMp4Encoder.normalizeMuxerPtsUs(150_000L, origin, pts0).second)
+    }
+
+    @Test
+    fun insAPolaroidScanCalibrationMatchesReferenceSpecs() {
+        val profile = FilmStockProfiles.get(FilmPresetId.INSTANT_LOMO_POP)
+        assertTrue(profile.insAPolaroidScan)
+        assertEquals(SpecialEdgeStyle.INSTANT_POLAROID_FRAME, profile.specialEdge)
+        assertEquals(0f, profile.halationBloom, 0.0001f)
+        assertEquals(0f, profile.lightLeakChance, 0.0001f)
+        assertFalse(profile.grainCoarse)
+
+        assertTrue(com.example.film.InsAPolaroidTone.CONTRAST in 0.75f..0.82f)
+        assertTrue(com.example.film.InsAPolaroidTone.BLACK_LIFT in 0.10f..0.14f)
+        assertTrue(com.example.film.InsAPolaroidTone.WHITE_POINT in 0.90f..0.94f)
+        assertTrue(com.example.film.InsAPolaroidTone.GLOBAL_SATURATION in 0.68f..0.75f)
+        assertTrue(com.example.film.InsAPolaroidTone.AGSL_SHADER.contains("half4 main"))
+        assertTrue(com.example.film.InsAPolaroidTone.FRAME_BOTTOM_RATIO > com.example.film.InsAPolaroidTone.FRAME_TOP_RATIO)
     }
 }
