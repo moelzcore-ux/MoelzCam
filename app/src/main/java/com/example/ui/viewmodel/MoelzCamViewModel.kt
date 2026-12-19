@@ -32,22 +32,24 @@ import com.example.model.CustomCameraProfile
 import com.example.model.InsALensAttachment
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class MultiFrameBufferUi(
     val cameraId: String,
@@ -151,45 +153,15 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     private var super8Frames = mutableListOf<Deferred<ByteArray>>()
     private var basicVideoFrames = mutableListOf<Deferred<ByteArray>>()
     private var basicVideoCameraId: String? = null
-    private val inFlightExports = mutableSetOf<String>()
-    private var developingLoopJob: Job? = null
+    private val inFlightExports: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val renderSemaphore = Semaphore(3)
+    private val exportSemaphore = Semaphore(3)
 
     init {
-        startDevelopingTicker()
-    }
-
-    private fun startDevelopingTicker() {
-        developingLoopJob?.cancel()
-        developingLoopJob = viewModelScope.launch {
-            while (true) {
-                delay(150L)
-                val currentDeveloping = photos.value.filter { it.isDeveloping }
-                for (photo in currentDeveloping) {
-                    val spec = resolveCameraSpec(photo.cameraId)
-                    val step = 150f / spec.developDurationMs.toFloat()
-                    val next = (photo.developProgress + step).coerceAtMost(1f)
-                    val stillDeveloping = next < 1f
-                    photoDao.updateDevelopProgress(photo.id, next, stillDeveloping)
-                    if (!stillDeveloping && !photo.savedToDeviceGallery) {
-                        exportDevelopedMediaToDevice(photo)
-                    }
-                }
-            }
-        }
-    }
-
-    fun agitateDevelopingFilms() {
-        val currentDeveloping = photos.value.filter { it.isDeveloping }
-        if (currentDeveloping.isEmpty()) return
-        viewModelScope.launch {
-            ShutterSoundEngine.playDialTick()
-            for (photo in currentDeveloping) {
-                val next = (photo.developProgress + 0.24f).coerceAtMost(1f)
-                val stillDeveloping = next < 1f
-                photoDao.updateDevelopProgress(photo.id, next, stillDeveloping)
-                if (!stillDeveloping && !photo.savedToDeviceGallery) {
-                    exportDevelopedMediaToDevice(photo)
-                }
+        viewModelScope.launch(Dispatchers.IO) {
+            val staleDeveloping = photoDao.observeAll().first().filter { it.isDeveloping }
+            staleDeveloping.forEach { entity ->
+                photoDao.updateDevelopProgress(entity.id, 1f, false)
             }
         }
     }
@@ -277,68 +249,62 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
         val isHeavy = spec.id in setOf("503cw", "lf", "120-m7", "67")
         ShutterSoundEngine.playMechanicalShutter(isHeavyMediumFormat = isHeavy)
 
-        viewModelScope.launch {
-            _isProcessingShot.value = true
-            try {
-                // Handle multi-exposure / multi-frame cameras
-                val targetMultiCount = when {
-                    spec.id == "pen" -> 2
-                    spec.id == "67" && controls.quadStitchMode -> 4
-                    spec.id == "1234" -> 4
-                    (spec.id == "wide-17" || spec.id == "ins-a") && controls.mxDoubleExposure -> 2
-                    else -> 1
-                }
+        // Handle multi-exposure / multi-frame cameras
+        val targetMultiCount = when {
+            spec.id == "pen" -> 2
+            spec.id == "67" && controls.quadStitchMode -> 4
+            spec.id == "1234" -> 4
+            (spec.id == "wide-17" || spec.id == "ins-a") && controls.mxDoubleExposure -> 2
+            else -> 1
+        }
 
-                if (targetMultiCount > 1) {
-                    if (bufferedCameraId != spec.id) {
-                        bufferedRawFrames.clear()
-                        bufferedCameraId = spec.id
-                    }
-                    bufferedRawFrames.add(rawBitmap)
-                    val count = bufferedRawFrames.size
-                    if (count < targetMultiCount) {
-                        val label = when {
-                            spec.id == "pen" -> "Half-Frame $count/2"
-                            spec.id == "1234" -> "Strip $count/4"
-                            spec.id == "67" -> "4-in-1 Frame $count/4"
-                            else -> "MX Double Exp $count/2"
-                        }
-                        _multiFrameBuffer.value = MultiFrameBufferUi(spec.id, count, targetMultiCount, label)
-                        _toastMessage.value = "$label captured — shoot next frame"
-                        _isProcessingShot.value = false
-                        return@launch
-                    } else {
-                        val frames = bufferedRawFrames.toList()
-                        clearMultiFrameBuffer()
-                        val finalBitmap = withContext(Dispatchers.Default) {
-                            when {
-                                spec.id == "pen" -> FilmPipelineEngine.stitchPenDiptych(frames[0], frames[1], controls)
-                                spec.id == "1234" -> FilmPipelineEngine.stitchSupersamplerStrip(frames, controls)
-                                spec.id == "67" -> FilmPipelineEngine.stitchQuad67(frames, controls)
-                                else -> {
-                                    val f1 = FilmPipelineEngine.processSingleFrame(frames[0], spec, controls, seed = System.nanoTime())
-                                    val f2 = FilmPipelineEngine.processSingleFrame(frames[1], spec, controls, seed = System.nanoTime() + 99)
-                                    FilmPipelineEngine.blendDoubleExposure(f1, f2)
-                                }
+        if (targetMultiCount > 1) {
+            if (bufferedCameraId != spec.id) {
+                bufferedRawFrames.clear()
+                bufferedCameraId = spec.id
+            }
+            bufferedRawFrames.add(rawBitmap)
+            val count = bufferedRawFrames.size
+            if (count < targetMultiCount) {
+                val label = when {
+                    spec.id == "pen" -> "Half-Frame $count/2"
+                    spec.id == "1234" -> "Strip $count/4"
+                    spec.id == "67" -> "4-in-1 Frame $count/4"
+                    else -> "MX Double Exp $count/2"
+                }
+                _multiFrameBuffer.value = MultiFrameBufferUi(spec.id, count, targetMultiCount, label)
+                _toastMessage.value = "$label captured — shoot next frame"
+                return
+            } else {
+                val frames = bufferedRawFrames.toList()
+                clearMultiFrameBuffer()
+                viewModelScope.launch(Dispatchers.Default) {
+                    renderSemaphore.withPermit {
+                        val finalBitmap = when {
+                            spec.id == "pen" -> FilmPipelineEngine.stitchPenDiptych(frames[0], frames[1], controls)
+                            spec.id == "1234" -> FilmPipelineEngine.stitchSupersamplerStrip(frames, controls)
+                            spec.id == "67" -> FilmPipelineEngine.stitchQuad67(frames, controls)
+                            else -> {
+                                val f1 = FilmPipelineEngine.processSingleFrame(frames[0], spec, controls, seed = System.nanoTime())
+                                val f2 = FilmPipelineEngine.processSingleFrame(frames[1], spec, controls, seed = System.nanoTime() + 99)
+                                FilmPipelineEngine.blendDoubleExposure(f1, f2)
                             }
                         }
                         saveProcessedPhoto(spec, controls, finalBitmap, rawSource = null)
-                        _isProcessingShot.value = false
-                        return@launch
                     }
                 }
+                return
+            }
+        }
 
-                // Single frame processing
+        // Single frame processing — bounded parallel background pipeline (max 3 concurrent)
+        viewModelScope.launch(Dispatchers.Default) {
+            renderSemaphore.withPermit {
                 val rawSourceForLightbox = if (spec.supportsSwirlyLightbox) {
                     FilmPipelineEngine.cropToAspectAndScale(rawBitmap, 1.5f, 1100)
                 } else null
-
-                val processed = withContext(Dispatchers.Default) {
-                    FilmPipelineEngine.processSingleFrame(rawBitmap, spec, controls)
-                }
+                val processed = FilmPipelineEngine.processSingleFrame(rawBitmap, spec, controls)
                 saveProcessedPhoto(spec, controls, processed, rawSource = rawSourceForLightbox)
-            } finally {
-                _isProcessingShot.value = false
             }
         }
     }
@@ -350,17 +316,12 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
         if (frames.isEmpty()) return
         val spec = CameraCatalog.byId("1234")
         val controls = controlsByCamera.value["1234"] ?: CameraControlState("1234")
-        viewModelScope.launch {
-            _isProcessingShot.value = true
-            clearMultiFrameBuffer()
-            try {
+        clearMultiFrameBuffer()
+        viewModelScope.launch(Dispatchers.Default) {
+            renderSemaphore.withPermit {
                 val padded = if (frames.size >= 4) frames.take(4) else List(4) { i -> frames[i % frames.size] }
-                val strip = withContext(Dispatchers.Default) {
-                    FilmPipelineEngine.stitchSupersamplerStrip(padded, controls)
-                }
+                val strip = FilmPipelineEngine.stitchSupersamplerStrip(padded, controls)
                 saveProcessedPhoto(spec, controls, strip, rawSource = null)
-            } finally {
-                _isProcessingShot.value = false
             }
         }
     }
@@ -400,36 +361,67 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
         val spec = CameraCatalog.byId("vid-8")
         val controls = controlsByCamera.value["vid-8"] ?: CameraControlState("vid-8")
         val fps = if (controls.super8Fps == 24) 24 else 18
-        viewModelScope.launch {
-            _isProcessingShot.value = true
-            try {
+        viewModelScope.launch(Dispatchers.Default) {
+            renderSemaphore.withPermit {
                 val id = UUID.randomUUID().toString()
                 val now = System.currentTimeMillis()
                 val mp4File = MediaStoreExporter.getVideoAppFile(getApplication(), "vid8_${id}.mp4")
-                val (savedPaths, mp4Ready) = withContext(Dispatchers.Default) {
-                    val compressed = pendingFrames.awaitAll()
-                    val gradedAt: (Int) -> Bitmap? = { idx ->
-                        if (idx in compressed.indices) {
-                            val bytes = compressed[idx]
-                            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            raw?.let {
-                                val graded = FilmPipelineEngine.processSuper8GradedFrame(
-                                    rawFrame = it,
-                                    frameIndex = idx
-                                )
-                                it.recycle()
-                                graded
-                            }
-                        } else null
-                    }
+                val compressed = pendingFrames.awaitAll()
+                if (compressed.isEmpty()) return@withPermit
 
-                    val paths = ArrayList<String>(compressed.size)
-                    var currGraded: Bitmap? = gradedAt(0)
+                val gradedAt: (Int) -> Bitmap? = { idx ->
+                    if (idx in compressed.indices) {
+                        val bytes = compressed[idx]
+                        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        raw?.let {
+                            val graded = FilmPipelineEngine.processSuper8GradedFrame(
+                                rawFrame = it,
+                                frameIndex = idx
+                            )
+                            it.recycle()
+                            graded
+                        }
+                    } else null
+                }
 
-                    var mp4Writer: Super8Mp4Encoder.Writer? = null
-                    var writerStarted = false
+                val paths = ArrayList<String>(compressed.size)
+                var currGraded: Bitmap? = gradedAt(0)
+                var initialPhoto: CapturedPhoto? = null
 
+                var mp4Writer: Super8Mp4Encoder.Writer? = null
+                var writerStarted = false
+                var completedEncoding = false
+                var mp4Ok = false
+
+                try {
                     if (currGraded != null) {
+                        val firstFile = withContext(Dispatchers.IO) {
+                            MediaStoreExporter.saveBitmapToAppStorage(
+                                getApplication(),
+                                currGraded!!,
+                                "vid8_${id}_0.jpg"
+                            )
+                        }
+                        paths.add(firstFile.absolutePath)
+
+                        val draft = CapturedPhoto(
+                            id = id,
+                            cameraId = spec.id,
+                            cameraName = spec.name,
+                            filePath = firstFile.absolutePath,
+                            originalSourcePath = null,
+                            createdAtMillis = now,
+                            developProgress = 0.2f,
+                            isDeveloping = true,
+                            isVideo = true,
+                            videoFramePaths = listOf(firstFile.absolutePath),
+                            supportsLightbox = false,
+                            ratioLabel = "SUPER 8 16:9 • $fps FPS"
+                        )
+                        initialPhoto = draft
+                        photoDao.upsert(PhotoEntity.fromDomain(draft))
+                        _toastMessage.value = "VID 8 encoding MP4 (${compressed.size} frames @ $fps fps)..."
+
                         val w = Super8Mp4Encoder.Writer(
                             outputFile = mp4File,
                             width = Super8Mp4Encoder.OUTPUT_WIDTH,
@@ -440,69 +432,70 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                         if (w.start()) {
                             mp4Writer = w
                             writerStarted = true
+                            w.writeFrame(currGraded!!)
+                            if (compressed.size == 1) {
+                                w.writeFrame(currGraded!!)
+                            }
                         }
                     }
 
-                    var completedEncoding = false
-                    val (pathsResult, mp4OkResult) = try {
-                        for (idx in compressed.indices) {
-                            val curr = currGraded
-                            if (curr != null) {
-                                if (writerStarted) {
-                                    mp4Writer?.writeFrame(curr)
-                                    if (compressed.size == 1) {
-                                        mp4Writer?.writeFrame(curr)
-                                    }
-                                }
-                                val file = MediaStoreExporter.saveBitmapToAppStorage(
+                    currGraded?.recycle()
+                    currGraded = gradedAt(1)
+
+                    for (idx in 1 until compressed.size) {
+                        val curr = currGraded
+                        if (curr != null) {
+                            if (writerStarted) {
+                                mp4Writer?.writeFrame(curr)
+                            }
+                            val file = withContext(Dispatchers.IO) {
+                                MediaStoreExporter.saveBitmapToAppStorage(
                                     getApplication(),
                                     curr,
                                     "vid8_${id}_$idx.jpg"
                                 )
-                                paths.add(file.absolutePath)
                             }
-                            currGraded?.recycle()
-                            currGraded = gradedAt(idx + 1)
+                            paths.add(file.absolutePath)
                         }
-                        var mp4Ok = if (writerStarted) (mp4Writer?.finish() == true) else false
-                        completedEncoding = true
-                        if (!mp4Ok && paths.isNotEmpty()) {
-                            mp4Ok = Super8Mp4Encoder.encodeFromJpegFilesFallback(
-                                framePaths = paths,
-                                outputFile = mp4File,
-                                fps = fps,
-                                context = getApplication(),
-                                skipSurfaceSoftwareRetry = (mp4Writer?.usedSoftwareEncoder == true)
-                            )
-                        }
-                        paths to mp4Ok
-                    } finally {
                         currGraded?.recycle()
-                        if (!completedEncoding && writerStarted) {
-                            mp4Writer?.abort()
+                        currGraded = gradedAt(idx + 1)
+                    }
+
+                    mp4Ok = if (writerStarted) (mp4Writer?.finish() == true) else false
+                    completedEncoding = true
+                    if (!mp4Ok && paths.isNotEmpty()) {
+                        mp4Ok = Super8Mp4Encoder.encodeFromJpegFilesFallback(
+                            framePaths = paths,
+                            outputFile = mp4File,
+                            fps = fps,
+                            context = getApplication(),
+                            skipSurfaceSoftwareRetry = (mp4Writer?.usedSoftwareEncoder == true)
+                        )
+                    }
+                } finally {
+                    currGraded?.recycle()
+                    if (!completedEncoding && writerStarted) {
+                        mp4Writer?.abort()
+                    }
+                    val base = initialPhoto
+                    if (base != null && paths.isNotEmpty()) {
+                        val completedPhoto = base.copy(
+                            originalSourcePath = if (mp4Ok) mp4File.absolutePath else null,
+                            developProgress = 1f,
+                            isDeveloping = false,
+                            videoFramePaths = paths.toList()
+                        )
+                        photoDao.upsert(PhotoEntity.fromDomain(completedPhoto))
+                        _toastMessage.value = if (mp4Ok) {
+                            "VID 8 reel ready (${paths.size} frames @ $fps fps)"
+                        } else {
+                            "VID 8 reel saved (${paths.size} frames)"
+                        }
+                        viewModelScope.launch(Dispatchers.IO) {
+                            exportDevelopedMediaToDevice(completedPhoto)
                         }
                     }
-                    pathsResult to mp4OkResult
                 }
-                if (savedPaths.isEmpty()) return@launch
-                val photo = CapturedPhoto(
-                    id = id,
-                    cameraId = spec.id,
-                    cameraName = spec.name,
-                    filePath = savedPaths.first(),
-                    originalSourcePath = if (mp4Ready) mp4File.absolutePath else null,
-                    createdAtMillis = now,
-                    developProgress = 0.05f,
-                    isDeveloping = true,
-                    isVideo = true,
-                    videoFramePaths = savedPaths,
-                    supportsLightbox = false,
-                    ratioLabel = "SUPER 8 16:9 • $fps FPS"
-                )
-                photoDao.upsert(PhotoEntity.fromDomain(photo))
-                _toastMessage.value = "VID 8 reel developing (${savedPaths.size} frames @ $fps fps)"
-            } finally {
-                _isProcessingShot.value = false
             }
         }
     }
@@ -557,79 +550,99 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
         val (outW, outH) = StandardMp4Encoder.resolveOutputSize(ratioOption)
         val fps = 20
 
-        viewModelScope.launch {
-            _isProcessingShot.value = true
-            try {
+        viewModelScope.launch(Dispatchers.Default) {
+            renderSemaphore.withPermit {
                 val id = UUID.randomUUID().toString()
                 val now = System.currentTimeMillis()
                 val mp4File = MediaStoreExporter.getVideoAppFile(getApplication(), "clip_${spec.id}_$id.mp4")
+                val compressed = pending.awaitAll()
+                if (compressed.isEmpty()) return@withPermit
 
-                val (savedPaths, mp4Ok) = withContext(Dispatchers.Default) {
-                    val compressed = pending.awaitAll()
-                    val gradedFrames = ArrayList<Bitmap>(compressed.size)
-                    val paths = ArrayList<String>(compressed.size)
-                    try {
-                        compressed.forEachIndexed { idx, bytes ->
-                            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@forEachIndexed
-                            val graded = StandardMp4Encoder.gradeVideoFrame(
-                                rawFrame = raw,
-                                width = outW,
-                                height = outH,
-                                profile = profile,
-                                evStep = controls.evStep,
-                                frameIndex = idx
-                            )
-                            raw.recycle()
-                            gradedFrames.add(graded)
-                            val jpg = MediaStoreExporter.saveBitmapToAppStorage(
-                                getApplication(),
-                                graded,
-                                "clip_${spec.id}_${id}_$idx.jpg"
-                            )
-                            paths.add(jpg.absolutePath)
-                        }
-                        val ok = StandardMp4Encoder.encodeBitmaps(
-                            frames = gradedFrames,
-                            outputFile = mp4File,
-                            width = outW,
-                            height = outH,
-                            fps = fps
-                        )
-                        paths to ok
-                    } finally {
-                        gradedFrames.forEach { if (!it.isRecycled) it.recycle() }
-                    }
-                }
-
-                if (savedPaths.isEmpty()) return@launch
                 val toneTag = when {
                     spec.id == "gr-d" && controls.filmRollId == "hcbw" -> "HC-BW"
                     spec.id == "gr-d" -> "POS"
                     profile.isMonochrome -> "B&W"
                     else -> "CLR"
                 }
-                val photo = CapturedPhoto(
-                    id = id,
-                    cameraId = spec.id,
-                    cameraName = spec.name,
-                    filePath = savedPaths.first(),
-                    originalSourcePath = if (mp4Ok) mp4File.absolutePath else null,
-                    createdAtMillis = now,
-                    developProgress = 0.08f,
-                    isDeveloping = true,
-                    isVideo = true,
-                    videoFramePaths = savedPaths,
-                    supportsLightbox = false,
-                    ratioLabel = "${ratioOption.label} • $toneTag MP4"
-                )
-                photoDao.upsert(PhotoEntity.fromDomain(photo))
-                _toastMessage.value = if (mp4Ok) {
-                    "${spec.name} video saving to Gallery"
-                } else {
-                    "${spec.name} clip captured (${savedPaths.size} frames)"
+
+                val gradedFrames = ArrayList<Bitmap>(compressed.size)
+                val paths = ArrayList<String>(compressed.size)
+                var initialPhoto: CapturedPhoto? = null
+                var mp4Ok = false
+
+                try {
+                    compressed.forEachIndexed { idx, bytes ->
+                        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@forEachIndexed
+                        val graded = StandardMp4Encoder.gradeVideoFrame(
+                            rawFrame = raw,
+                            width = outW,
+                            height = outH,
+                            profile = profile,
+                            evStep = controls.evStep,
+                            frameIndex = idx
+                        )
+                        raw.recycle()
+                        gradedFrames.add(graded)
+                        val jpg = withContext(Dispatchers.IO) {
+                            MediaStoreExporter.saveBitmapToAppStorage(
+                                getApplication(),
+                                graded,
+                                "clip_${spec.id}_${id}_$idx.jpg"
+                            )
+                        }
+                        paths.add(jpg.absolutePath)
+
+                        if (initialPhoto == null) {
+                            val draft = CapturedPhoto(
+                                id = id,
+                                cameraId = spec.id,
+                                cameraName = spec.name,
+                                filePath = jpg.absolutePath,
+                                originalSourcePath = null,
+                                createdAtMillis = now,
+                                developProgress = 0.2f,
+                                isDeveloping = true,
+                                isVideo = true,
+                                videoFramePaths = listOf(jpg.absolutePath),
+                                supportsLightbox = false,
+                                ratioLabel = "${ratioOption.label} • $toneTag MP4"
+                            )
+                            initialPhoto = draft
+                            photoDao.upsert(PhotoEntity.fromDomain(draft))
+                            _toastMessage.value = "${spec.name} encoding MP4..."
+                        }
+                    }
+
+                    if (gradedFrames.isNotEmpty()) {
+                        mp4Ok = StandardMp4Encoder.encodeBitmaps(
+                            frames = gradedFrames,
+                            outputFile = mp4File,
+                            width = outW,
+                            height = outH,
+                            fps = fps
+                        )
+                    }
+                } finally {
+                    gradedFrames.forEach { if (!it.isRecycled) it.recycle() }
+                    val base = initialPhoto
+                    if (base != null && paths.isNotEmpty()) {
+                        val completedPhoto = base.copy(
+                            originalSourcePath = if (mp4Ok) mp4File.absolutePath else null,
+                            developProgress = 1f,
+                            isDeveloping = false,
+                            videoFramePaths = paths.toList()
+                        )
+                        photoDao.upsert(PhotoEntity.fromDomain(completedPhoto))
+                        _toastMessage.value = if (mp4Ok) {
+                            "${spec.name} video ready"
+                        } else {
+                            "${spec.name} clip captured (${paths.size} frames)"
+                        }
+                        viewModelScope.launch(Dispatchers.IO) {
+                            exportDevelopedMediaToDevice(completedPhoto)
+                        }
+                    }
                 }
-            } finally {
-                _isProcessingShot.value = false
             }
         }
     }
@@ -707,18 +720,21 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     ) {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val file = MediaStoreExporter.saveBitmapToAppStorage(
-            getApplication(),
-            finalBitmap,
-            "photo_${spec.id}_$id.jpg"
-        )
-        val rawPath = if (rawSource != null) {
-            MediaStoreExporter.saveBitmapToAppStorage(
+        val (file, rawPath) = withContext(Dispatchers.IO) {
+            val savedFile = MediaStoreExporter.saveBitmapToAppStorage(
                 getApplication(),
-                rawSource,
-                "raw_${spec.id}_$id.jpg"
-            ).absolutePath
-        } else null
+                finalBitmap,
+                "photo_${spec.id}_$id.jpg"
+            )
+            val savedRawPath = if (rawSource != null) {
+                MediaStoreExporter.saveBitmapToAppStorage(
+                    getApplication(),
+                    rawSource,
+                    "raw_${spec.id}_$id.jpg"
+                ).absolutePath
+            } else null
+            savedFile to savedRawPath
+        }
 
         val ratio = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }.label
         val photo = CapturedPhoto(
@@ -728,15 +744,18 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
             filePath = file.absolutePath,
             originalSourcePath = rawPath,
             createdAtMillis = now,
-            developProgress = 0.04f,
-            isDeveloping = true,
+            developProgress = 1f,
+            isDeveloping = false,
             isVideo = false,
             supportsLightbox = spec.supportsSwirlyLightbox && rawPath != null,
             swirlyAperture = 1.5f,
             ratioLabel = ratio
         )
         photoDao.upsert(PhotoEntity.fromDomain(photo))
-        _toastMessage.value = "${spec.name} developing in Gallery"
+        _toastMessage.value = "${spec.name} saved to Darkroom Album"
+        viewModelScope.launch(Dispatchers.IO) {
+            exportDevelopedMediaToDevice(photo)
+        }
     }
 
     fun deletePhoto(photo: CapturedPhoto) {
@@ -778,84 +797,96 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     private suspend fun exportDevelopedMediaToDevice(photo: CapturedPhoto) {
         if (!inFlightExports.add(photo.id)) return
         try {
-            val safeName = photo.cameraName.replace(Regex("[^A-Za-z0-9_-]"), "_")
-            val saved = if (photo.isVideo) {
-                val mp4File = ensureSuper8Mp4File(photo) ?: return
-                MediaStoreExporter.saveVideoToDeviceGallery(
-                    getApplication(),
-                    mp4File.absolutePath,
-                    "moelzCam_${safeName}_${photo.createdAtMillis}.mp4"
-                )
-            } else {
-                MediaStoreExporter.saveToDeviceGallery(
-                    getApplication(),
-                    photo.filePath,
-                    "moelzCam_${safeName}_${photo.createdAtMillis}.jpg"
-                )
+            exportSemaphore.withPermit {
+                val safeName = photo.cameraName.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val saved = if (photo.isVideo) {
+                    val mp4File = ensureSuper8Mp4File(photo) ?: return@withPermit
+                    MediaStoreExporter.saveVideoToDeviceGallery(
+                        getApplication(),
+                        mp4File.absolutePath,
+                        "moelzCam_${safeName}_${photo.createdAtMillis}.mp4"
+                    )
+                } else {
+                    MediaStoreExporter.saveToDeviceGallery(
+                        getApplication(),
+                        photo.filePath,
+                        "moelzCam_${safeName}_${photo.createdAtMillis}.jpg"
+                    )
+                }
+                if (saved) photoDao.markSavedToDevice(photo.id)
             }
-            if (saved) photoDao.markSavedToDevice(photo.id)
         } finally {
             inFlightExports.remove(photo.id)
         }
     }
 
     fun savePhotoToDevice(photo: CapturedPhoto) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             if (!inFlightExports.add(photo.id)) return@launch
             try {
-                val safeName = photo.cameraName.replace(Regex("[^A-Za-z0-9_-]"), "_")
-                val uniqueSuffix = System.currentTimeMillis()
-                if (photo.isVideo) {
-                    val hasExistingMp4 = photo.originalSourcePath?.let { File(it).let { f -> f.exists() && f.length() > 0L } } == true
-                    if (!hasExistingMp4) {
-                        _toastMessage.value = "Encoding Super 8 MP4 video..."
-                    }
-                    val mp4File = ensureSuper8Mp4File(photo)
-                    val ok = if (mp4File != null) {
-                        MediaStoreExporter.saveVideoToDeviceGallery(
-                            getApplication(),
-                            mp4File.absolutePath,
-                            "moelzCam_${safeName}_${uniqueSuffix}.mp4"
-                        )
-                    } else false
+                exportSemaphore.withPermit {
+                    val safeName = photo.cameraName.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                    val uniqueSuffix = System.currentTimeMillis()
+                    if (photo.isVideo) {
+                        val hasExistingMp4 = photo.originalSourcePath?.let { File(it).let { f -> f.exists() && f.length() > 0L } } == true
+                        if (!hasExistingMp4) {
+                            _toastMessage.value = "Encoding Super 8 MP4 video..."
+                        }
+                        val mp4File = ensureSuper8Mp4File(photo)
+                        val ok = if (mp4File != null) {
+                            MediaStoreExporter.saveVideoToDeviceGallery(
+                                getApplication(),
+                                mp4File.absolutePath,
+                                "moelzCam_${safeName}_${uniqueSuffix}.mp4"
+                            )
+                        } else false
 
-                    if (ok) {
-                        photoDao.markSavedToDevice(photo.id)
-                        _toastMessage.value = "Saved video to Movies/moelzCam"
-                        android.widget.Toast.makeText(
-                            getApplication(),
-                            "Saved video to Movies/moelzCam",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                        if (ok) {
+                            photoDao.markSavedToDevice(photo.id)
+                            _toastMessage.value = "Saved video to Movies/moelzCam"
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(
+                                    getApplication(),
+                                    "Saved video to Movies/moelzCam",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        } else {
+                            _toastMessage.value = "Could not save video to device gallery"
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(
+                                    getApplication(),
+                                    "Could not save video to device gallery",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     } else {
-                        _toastMessage.value = "Could not save video to device gallery"
-                        android.widget.Toast.makeText(
+                        val ok = MediaStoreExporter.saveToDeviceGallery(
                             getApplication(),
-                            "Could not save video to device gallery",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                } else {
-                    val ok = MediaStoreExporter.saveToDeviceGallery(
-                        getApplication(),
-                        photo.filePath,
-                        "moelzCam_${safeName}_${uniqueSuffix}.jpg"
-                    )
-                    if (ok) {
-                        photoDao.markSavedToDevice(photo.id)
-                        _toastMessage.value = "Saved to Pictures/moelzCam"
-                        android.widget.Toast.makeText(
-                            getApplication(),
-                            "Saved to Pictures/moelzCam",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
-                        _toastMessage.value = "Could not save to device gallery"
-                        android.widget.Toast.makeText(
-                            getApplication(),
-                            "Could not save to device gallery",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                            photo.filePath,
+                            "moelzCam_${safeName}_${uniqueSuffix}.jpg"
+                        )
+                        if (ok) {
+                            photoDao.markSavedToDevice(photo.id)
+                            _toastMessage.value = "Saved to Pictures/moelzCam"
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(
+                                    getApplication(),
+                                    "Saved to Pictures/moelzCam",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        } else {
+                            _toastMessage.value = "Could not save to device gallery"
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(
+                                    getApplication(),
+                                    "Could not save to device gallery",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     }
                 }
             } finally {

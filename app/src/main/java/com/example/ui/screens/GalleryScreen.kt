@@ -30,25 +30,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.LensBlur
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,17 +55,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -75,7 +69,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.ShakeDetector
 import com.example.model.CapturedPhoto
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.BrassGold
@@ -98,7 +91,6 @@ fun GalleryScreen(
     photos: List<CapturedPhoto>,
     toastMessage: String?,
     onBackToCamera: () -> Unit,
-    onAgitateShake: () -> Unit,
     onSaveToDevice: (CapturedPhoto) -> Unit,
     onSharePhoto: (CapturedPhoto) -> Unit,
     onDeletePhoto: (CapturedPhoto) -> Unit,
@@ -112,18 +104,6 @@ fun GalleryScreen(
             delay(2300L)
             onClearToast()
         }
-    }
-
-    val context = LocalContext.current
-    val hasDeveloping = photos.any { it.isDeveloping }
-
-    // Physical accelerometer shake detector to accelerate developing!
-    DisposableEffect(hasDeveloping) {
-        val detector = ShakeDetector(context) {
-            onAgitateShake()
-        }
-        if (hasDeveloping) detector.start()
-        onDispose { detector.stop() }
     }
 
     var selectedPhoto by remember { mutableStateOf<CapturedPhoto?>(null) }
@@ -198,56 +178,6 @@ fun GalleryScreen(
                         contentDescription = stringResource(R.string.cd_camera_library),
                         tint = DarkroomTextPrimary
                     )
-                }
-            }
-
-            // Shake to speed up developing banner
-            if (hasDeveloping) {
-                Surface(
-                    color = Color(0xFF28221A),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Vibration,
-                                contentDescription = null,
-                                tint = AccentAmber,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "Developing film... Shake phone to speed up",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = DarkroomTextPrimary
-                            )
-                        }
-                        Surface(
-                            onClick = onAgitateShake,
-                            shape = RoundedCornerShape(16.dp),
-                            color = AccentAmber,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("agitate_film_btn")
-                        ) {
-                            Text(
-                                text = "Shake",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = InkBlack,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
                 }
             }
 
@@ -372,9 +302,6 @@ private fun GalleryPhotoTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val revealAlpha = if (photo.isDeveloping) (0.12f + photo.developProgress * 0.88f) else 1f
-    val blurDp = if (photo.isDeveloping) ((1f - photo.developProgress) * 18f).dp else 0.dp
-
     Box(
         modifier = modifier
             .aspectRatio(1f)
@@ -388,68 +315,56 @@ private fun GalleryPhotoTile(
             model = File(photo.filePath),
             contentDescription = "${photo.cameraName} photo",
             contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .alpha(revealAlpha)
-                .then(if (blurDp > 0.5.dp) Modifier.blur(blurDp) else Modifier)
+            modifier = Modifier.fillMaxSize()
         )
 
         if (photo.isDeveloping) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = (1f - photo.developProgress) * 0.65f)),
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(24.dp)
+                    .background(Color.Black.copy(alpha = 0.72f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.HourglassTop,
-                        contentDescription = "Developing",
-                        tint = AccentAmber,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { photo.developProgress },
-                        color = AccentAmber,
-                        trackColor = Color.White.copy(alpha = 0.2f),
-                        modifier = Modifier.fillMaxWidth(0.75f).height(4.dp).clip(CircleShape)
-                    )
-                }
+                CircularProgressIndicator(
+                    color = AccentAmber,
+                    trackColor = Color.White.copy(alpha = 0.22f),
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(14.dp)
+                )
             }
-        } else {
-            if (photo.isVideo) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = Color.Black.copy(alpha = 0.72f),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
-                ) {
-                    Text(
-                        text = if (photo.cameraId == "vid-8") "S8 • MP4" else "MP4",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 9.sp,
-                        color = AccentAmber,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                    )
-                }
+        }
+
+        if (photo.isVideo) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Color.Black.copy(alpha = 0.72f),
+                modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
+            ) {
+                Text(
+                    text = if (photo.cameraId == "vid-8") "S8 • MP4" else "MP4",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 9.sp,
+                    color = AccentAmber,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                )
             }
-            if (photo.supportsLightbox) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = BrassGold,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
-                ) {
-                    Text(
-                        text = "LBX",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 8.sp,
-                        color = InkBlack,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
+        }
+
+        if (!photo.isDeveloping && photo.supportsLightbox) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = BrassGold,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
+            ) {
+                Text(
+                    text = "LBX",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 8.sp,
+                    color = InkBlack,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
             }
         }
     }
@@ -508,16 +423,14 @@ private fun PhotoDetailOverlay(
                     color = Color.White
                 )
                 Text(
-                    text = if (photo.isDeveloping) {
-                        "Developing ${(photo.developProgress * 100).toInt()}%"
-                    } else if (photo.savedToDeviceGallery) {
-                        "${photo.ratioLabel} • Saved to Gallery"
-                    } else {
-                        "${photo.ratioLabel} • Developed"
+                    text = when {
+                        photo.isDeveloping -> "${photo.ratioLabel} • Encoding MP4..."
+                        photo.savedToDeviceGallery -> "${photo.ratioLabel} • Saved to Gallery"
+                        else -> "${photo.ratioLabel} • Ready"
                     },
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 11.sp,
-                    color = if (photo.savedToDeviceGallery) AccentAmber else DarkroomTextMuted
+                    color = if (photo.savedToDeviceGallery || photo.isDeveloping) AccentAmber else DarkroomTextMuted
                 )
             }
             IconButton(
@@ -538,16 +451,28 @@ private fun PhotoDetailOverlay(
         ) {
             val bmp = remember(activeFramePath) { BitmapFactory.decodeFile(activeFramePath) }
             if (bmp != null) {
-                val blurDp = if (photo.isDeveloping) ((1f - photo.developProgress) * 20f).dp else 0.dp
                 Image(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = photo.cameraName,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(if (photo.isDeveloping) 0.15f + photo.developProgress * 0.85f else 1f)
-                        .then(if (blurDp > 0.5.dp) Modifier.blur(blurDp) else Modifier)
+                    modifier = Modifier.fillMaxSize()
                 )
+            }
+            if (photo.isDeveloping) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.72f), CircleShape)
+                        .padding(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = AccentAmber,
+                        trackColor = Color.White.copy(alpha = 0.2f),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 

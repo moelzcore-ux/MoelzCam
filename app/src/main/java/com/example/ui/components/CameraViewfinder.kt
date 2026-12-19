@@ -89,6 +89,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.film.FilmEffects
 import com.example.film.FilmRollCatalog
 import com.example.film.FilmStockProfiles
+import com.example.film.GrDPositiveTone
 import com.example.film.InsAPolaroidTone
 import com.example.model.AspectRatioOption
 import com.example.model.CameraControlState
@@ -415,6 +416,24 @@ fun AnalogViewfinderBox(
                                     )
                                 )
                             }
+                        } else if (profile.grPositiveFilm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            runCatching {
+                                val shader = GrDPositiveTone.createRuntimeShader(
+                                    width = viewWidthPx.coerceAtLeast(1f),
+                                    height = viewHeightPx.coerceAtLeast(1f),
+                                    evStep = effectivePreviewEv,
+                                    flashStrength = if (controls.flashEnabled) 0.55f else 0f
+                                )
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createRuntimeShaderEffect(shader, "inputShader")
+                                )
+                            }.onFailure {
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createColorFilterEffect(
+                                        ColorMatrixColorFilter(previewAndroidColorMatrix)
+                                    )
+                                )
+                            }
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             if (applyLiveFilterPreview || profile.insAPolaroidScan) {
                                 pv.setRenderEffect(
@@ -472,7 +491,7 @@ fun AnalogViewfinderBox(
                 // Subtle monochrome / Vision3 500T / INS A / warmth / cool film cast preview overlay
                 val skipCanvasTint = hasCameraPermission && (
                     (applyLiveFilterPreview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ||
-                        (profile.insAPolaroidScan && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                        ((profile.insAPolaroidScan || profile.grPositiveFilm) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                     )
                 if (!skipCanvasTint) {
                     if (profile.insAPolaroidScan) {
@@ -501,8 +520,10 @@ fun AnalogViewfinderBox(
                     }
                 }
 
-                // Vignette overlay in viewfinder (skip when INS A AGSL shader already applies uneven vignette)
-                if (!(profile.insAPolaroidScan && hasCameraPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)) {
+                // Vignette overlay in viewfinder (skip when INS A or GR D POS AGSL shader already applies vignette)
+                if (!((profile.insAPolaroidScan || profile.grPositiveFilm) &&
+                        hasCameraPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                ) {
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(Color.Transparent, Color.Black.copy(alpha = profile.vignetteStrength * 0.55f)),

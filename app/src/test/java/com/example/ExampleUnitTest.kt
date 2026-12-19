@@ -232,11 +232,31 @@ class ExampleUnitTest {
         assertEquals(0f, profile.lightLeakChance, 0.0001f)
         assertFalse(profile.grainCoarse)
 
-        assertTrue(com.example.film.InsAPolaroidTone.CONTRAST in 0.75f..0.82f)
-        assertTrue(com.example.film.InsAPolaroidTone.BLACK_LIFT in 0.10f..0.14f)
-        assertTrue(com.example.film.InsAPolaroidTone.WHITE_POINT in 0.90f..0.94f)
-        assertTrue(com.example.film.InsAPolaroidTone.GLOBAL_SATURATION in 0.68f..0.75f)
+        assertTrue(com.example.film.InsAPolaroidTone.CONTRAST in 0.84f..0.90f)
+        assertTrue(com.example.film.InsAPolaroidTone.BLACK_LIFT in 0.06f..0.09f)
+        assertTrue(com.example.film.InsAPolaroidTone.WHITE_POINT in 0.93f..0.96f)
+        assertTrue(com.example.film.InsAPolaroidTone.GLOBAL_SATURATION in 0.78f..0.85f)
+        assertTrue(com.example.film.InsAPolaroidTone.SOFTNESS_BLEND in 0.25f..0.35f)
+        assertTrue(com.example.film.InsAPolaroidTone.SKIN_SAT_BOOST >= 1.10f)
         assertTrue(com.example.film.InsAPolaroidTone.AGSL_SHADER.contains("half4 main"))
+        assertFalse(com.example.film.InsAPolaroidTone.AGSL_SHADER.contains("pow("))
         assertTrue(com.example.film.InsAPolaroidTone.FRAME_BOTTOM_RATIO > com.example.film.InsAPolaroidTone.FRAME_TOP_RATIO)
+    }
+
+    @Test
+    fun grDPositiveSoftAiryPastelGreenCalibrationMatchesSpecs() {
+        val pos = FilmStockProfiles.grDPositive()
+        assertTrue(pos.grPositiveFilm)
+        assertFalse(pos.isMonochrome)
+        assertTrue(com.example.film.GrDPositiveTone.BLACK_LIFT in 0.07f..0.10f)
+        assertTrue(com.example.film.GrDPositiveTone.CONTRAST in 0.78f..0.85f)
+        assertTrue(com.example.film.GrDPositiveTone.GLOBAL_SATURATION in 0.84f..0.88f)
+        assertTrue(com.example.film.GrDPositiveTone.GREEN_HUE_SHIFT_DEG in 8f..12f)
+        assertTrue(com.example.film.GrDPositiveTone.GREEN_SAT_REDUCTION in 0.20f..0.28f)
+        assertTrue(com.example.film.GrDPositiveTone.YELLOW_SAT_REDUCTION in 0.20f..0.28f)
+        assertTrue(com.example.film.GrDPositiveTone.BLUR_RADIUS_PX in 0.6f..1.0f)
+        assertTrue(com.example.film.GrDPositiveTone.HIGHLIGHT_DIFFUSION_BLEND in 0.08f..0.12f)
+        assertTrue(com.example.film.GrDPositiveTone.AGSL_SHADER.contains("half4 main"))
+        assertFalse(com.example.film.GrDPositiveTone.AGSL_SHADER.contains("pow("))
     }
 }

@@ -49,7 +49,11 @@ object FilmEffects {
         val c = profile.contrast
         val evScale = 2f.pow(evStep * 0.45f)
         val scale = c * evScale
-        val translate = (-0.5f * c + 0.5f + profile.shadowLift * 0.6f) * 255f
+        val translate = if (profile.grPositiveFilm) {
+            profile.shadowLift * 255f
+        } else {
+            (-0.5f * c + 0.5f + profile.shadowLift * 0.6f) * 255f
+        }
 
         val rGain = scale * (1f + profile.warmth * 0.18f) * profile.redBoost
         val gGain = scale * (1f - profile.tintMagentaGreen * 0.12f)
@@ -80,6 +84,15 @@ object FilmEffects {
     ): Bitmap {
         if (profile.insAPolaroidScan) {
             return InsAPolaroidTone.applyFinalToneAndGrain(
+                src = src,
+                evStep = evStep,
+                flashStrength = flashStrength,
+                colorFlashGel = colorFlashGel,
+                seed = seed
+            )
+        }
+        if (profile.grPositiveFilm) {
+            return GrDPositiveTone.applyFullPipeline(
                 src = src,
                 evStep = evStep,
                 flashStrength = flashStrength,
@@ -125,14 +138,6 @@ object FilmEffects {
                     val smooth = crushed * crushed * (3f - 2f * crushed)
                     val lin = ((crushed - 0.5f) * (contrast * 0.92f) + 0.5f).coerceIn(0f, 1f)
                     (lin * 0.45f + smooth * 0.55f).coerceIn(0f, 1f)
-                }
-                profile.grPositiveFilm -> {
-                    // Medium-high contrast slide-like toe with rich deep shadows
-                    val t = shouldered.coerceIn(0f, 1f)
-                    val toe = (t * t * (1.42f - 0.42f * t)).coerceIn(0f, 1f)
-                    val smooth = t * t * (3f - 2f * t)
-                    val lin = ((t - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
-                    (lin * 0.52f + smooth * 0.28f + toe * 0.20f).coerceIn(0f, 1f)
                 }
                 profile.cinemaVision500T -> {
                     val t = shouldered.coerceIn(0f, 1f)
@@ -299,25 +304,6 @@ object FilmEffects {
                             r = (r + 5f * peachWeight).toInt().coerceIn(0, 255)
                             g = (g + 2f * peachWeight).toInt().coerceIn(0, 255)
                             b = (b - 2f * peachWeight).toInt().coerceIn(0, 255)
-                        }
-                    }
-                    if (profile.grPositiveFilm) {
-                        // Ricoh GR Positive Film: cyan/teal blues, dark natural greens, punchy warm reds & yellows
-                        if (b > r + 8 && b >= g - 10) {
-                            val blueDom = ((b - r) / 110f).coerceIn(0f, 1f)
-                            r = (r - 18f * blueDom).toInt().coerceIn(0, 255)
-                            g = (g + 14f * blueDom).toInt().coerceIn(0, 255)
-                            b = (b + 16f * blueDom).toInt().coerceIn(0, 255)
-                        } else if (g > r + 6 && g > b + 6) {
-                            val greenDom = ((g - max(r, b)) / 95f).coerceIn(0f, 1f)
-                            r = (r * (1f - 0.08f * greenDom)).toInt().coerceIn(0, 255)
-                            g = (g * (1f - 0.16f * greenDom)).toInt().coerceIn(0, 255)
-                            b = (b * (1f - 0.06f * greenDom) + 4f * greenDom).toInt().coerceIn(0, 255)
-                        } else if (r > b + 14 && r >= g - 6) {
-                            val warmDom = ((r - b) / 115f).coerceIn(0f, 1f)
-                            r = (r + 18f * warmDom).toInt().coerceIn(0, 255)
-                            g = (g + 5f * warmDom).toInt().coerceIn(0, 255)
-                            b = (b - 8f * warmDom).toInt().coerceIn(0, 255)
                         }
                     }
                     if (profile.yellowBoost != 1f && r > b && g > b) {

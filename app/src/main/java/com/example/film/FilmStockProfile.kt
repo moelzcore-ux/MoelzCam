@@ -405,31 +405,32 @@ object FilmStockProfiles {
     }
 
     /**
-     * Ricoh GR Positive Film (POS): medium-high contrast, deep shadows, punchy colors with
-     * cyan/teal-shifted blues, natural dark greens, warm saturated reds/yellows, and fine grain.
+     * Ricoh GR Positive Film (POS) — Soft Airy Pastel Green:
+     * lifted matte blacks (0.085), gentle S-curve (-0.20 contrast), muted sage greens (+10 deg hue),
+     * airy cyan sky, calm global saturation (-14%), and optical softness with subtle highlight diffusion.
      */
     fun grDPositive(): FilmStockProfile = FilmStockProfile(
         presetId = FilmPresetId.GR_D_POS,
         isMonochrome = false,
-        contrast = 1.24f,
-        saturation = 1.18f,
-        shadowLift = 0.008f,
-        highlightRolloff = 0.12f,
-        warmth = 0.03f,
+        contrast = GrDPositiveTone.CONTRAST,
+        saturation = GrDPositiveTone.GLOBAL_SATURATION,
+        shadowLift = GrDPositiveTone.BLACK_LIFT,
+        highlightRolloff = GrDPositiveTone.HIGHLIGHT_ROLLOFF,
+        warmth = 0.01f,
         tintMagentaGreen = -0.02f,
-        shadowTintColor = rgbInt(10, 22, 26),
-        shadowTintStrength = 0.18f,
-        highlightTintColor = rgbInt(255, 240, 214),
-        highlightTintStrength = 0.10f,
-        redBoost = 1.07f,
-        yellowBoost = 1.06f,
-        grainAmount = 0.13f,
+        shadowTintColor = rgbInt(22, 23, 24),
+        shadowTintStrength = 0.04f,
+        highlightTintColor = rgbInt(250, 246, 236),
+        highlightTintStrength = 0.08f,
+        redBoost = 1.0f,
+        yellowBoost = 1.0f,
+        grainAmount = GrDPositiveTone.GRAIN_AMOUNT,
         grainCoarse = false,
-        dustCount = 2,
+        dustCount = 1,
         scratchCount = 0,
         lightLeakChance = 0f,
         vignetteShape = VignetteShape.SOFT_ROUND,
-        vignetteStrength = 0.24f,
+        vignetteStrength = GrDPositiveTone.VIGNETTE_STRENGTH,
         specialEdge = SpecialEdgeStyle.NONE,
         grPositiveFilm = true
     )

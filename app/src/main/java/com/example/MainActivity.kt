@@ -169,7 +169,6 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
                         navController.navigate(Routes.CAMERA)
                     }
                 },
-                onAgitateShake = viewModel::agitateDevelopingFilms,
                 onSaveToDevice = viewModel::savePhotoToDevice,
                 onSharePhoto = viewModel::sharePhoto,
                 onDeletePhoto = viewModel::deletePhoto,
