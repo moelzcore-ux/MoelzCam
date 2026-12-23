@@ -19,38 +19,47 @@ import kotlin.math.pow
 /**
  * Single source of truth for GR D "POS" (Positive Film & default Color) — Soft Airy Pastel Green.
  * Shared between the real-time AGSL PreviewView shader (API 33+, Samsung Galaxy S25 Ultra)
- * and the CPU still/video pipeline so preview, photos, and videos match closely.
+ * and the CPU still/video pipeline so live preview, exported photos, and videos match closely.
  */
 object GrDPositiveTone {
-    // 1. Lifted Blacks & Soft Contrast (Airy / Low-Medium Contrast)
-    const val CONTRAST = 0.80f                  // global contrast lowered by -0.20f
-    const val BLACK_LIFT = 0.085f               // target 0.07f - 0.10f matte open blacks
-    const val WHITE_POINT = 0.955f              // soft creamy highlight ceiling
-    const val HIGHLIGHT_ROLLOFF = 0.22f
-    const val SHOULDER_START = 0.56f
+    // 1. Tone Curve & Lifted Blacks (Matte & Airy)
+    const val BLACK_LIFT = 0.08f                // lifted matte blacks (0.07f - 0.095f)
+    const val BLACK_MIX_RANGE = 0.90f           // mix(0.08, color, 0.90) open shadows
+    const val CONTRAST = 0.84f                  // global contrast lowered (-16% to -20%)
+    const val GAMMA_MIDTONE_LIFT = 0.93f        // pow(color, 0.93) bright airy midtones
+    const val SHOULDER_START = 0.70f            // soft knee compression above luminance 0.70
+    const val HIGHLIGHT_KNEE_RANGE = 0.255f     // target creamy white point ~0.95 (0.94f - 0.96f)
+    const val HIGHLIGHT_ROLLOFF = 0.24f
+    const val WHITE_POINT = 0.95f
+    const val WHITE_R = 0.955f
+    const val WHITE_G = 0.950f
+    const val WHITE_B = 0.938f
 
-    // 2. Green / Yellow Sage Calibration & Global Saturation
-    const val GLOBAL_SATURATION = 0.86f         // -14% global saturation (-12% to -16%)
-    const val GREEN_HUE_SHIFT_DEG = 10.0f       // +8 to +12 deg toward cyan/emerald
-    const val GREEN_SAT_REDUCTION = 0.25f       // -25% green saturation (-20% to -28%)
-    const val YELLOW_SAT_REDUCTION = 0.23f      // -23% yellow saturation (-20% to -28%)
-    const val GREEN_LUMA_BOOST = 0.042f         // lift foliage luminance for airy pastel sage
+    // 2. Selective Color / HSL Adjustment (Pastel Green & Muted Cyan Sky)
+    const val GLOBAL_SATURATION = 0.86f         // -14% global saturation
+    const val GREEN_RED_MUL = 0.94f             // shift green slightly toward emerald/cyan
+    const val GREEN_BLUE_ADD_FACTOR = 0.14f     // b += (g - r) * 0.14
+    const val GREEN_HUE_SHIFT_DEG = 10.0f       // +8 to +12 deg toward emerald/cyan
+    const val GREEN_SAT_REDUCTION = 0.24f       // -24% green saturation
+    const val GREEN_LUMA_BOOST = 0.03f          // +0.03f green luminance lift
+    const val YELLOW_SAT_REDUCTION = 0.22f      // suppress yellow-green neon cast
+    const val SKY_HUE_SHIFT_DEG = -8.0f         // shift blue gently toward cyan
+    const val SKY_SAT_REDUCTION = 0.18f         // -18% blue saturation
+    const val SKY_LUMA_BOOST = 0.028f           // lift blue/cyan brightness softly
 
-    // 3. Muted Airy Sky & Neutral White Balance
-    const val SKY_SAT_REDUCTION = 0.18f
-    const val SKY_HUE_SHIFT_DEG = -8.0f
-    const val SKY_LUMA_BOOST = 0.028f
-
-    // 4. Optical Softness & Highlight Diffusion (eliminates digital ISP sharpness, zero sharpening)
-    const val BLUR_RADIUS_PX = 0.85f            // target 0.6px - 1.0px
-    const val HIGHLIGHT_DIFFUSION_BLEND = 0.10f // target 0.08f - 0.12f
-    const val GRAIN_AMOUNT = 0.085f
-    const val VIGNETTE_STRENGTH = 0.18f
+    // 3. Optical Softness, Micro-Bloom & Fine Monochrome Grain (Zero Sharpening)
+    const val BLUR_RADIUS_PX = 0.95f            // 0.8px - 1.1px 9-tap soft gaussian blur
+    const val BLUR_MIX = 0.45f                  // ~45% blend with original pixel
+    const val BLOOM_THRESHOLD = 0.68f           // extract luminance above 0.68
+    const val HIGHLIGHT_DIFFUSION_BLEND = 0.12f // 0.10f - 0.14f airy hazy glow
+    const val GRAIN_AMOUNT = 0.042f             // 0.035f - 0.05f fine monochrome grain
+    const val VIGNETTE_STRENGTH = 0.14f         // very light matte corner falloff
 
     /**
-     * Adreno-safe AGSL shader (zero `pow()`, bounded polynomial hash, branchless HSL rotation)
-     * combining 0.85px vintage lens softness, highlight diffusion, lifted matte blacks,
-     * and muted sage pastel green color grading.
+     * Adreno-safe AGSL shader (zero `pow()`, bounded polynomial hash, seamless soft-knee roll-off)
+     * implementing 0.95px optical softness blended at 45%, highlight bloom (>0.68 @ 0.12),
+     * matte lifted blacks (0.08), gamma 0.93 lift, selective emerald-sage greens, muted cyan sky,
+     * neutral-cool creamy midtones, and fine monochrome midtone grain.
      */
     val AGSL_SHADER: String = """
         uniform shader inputShader;
@@ -65,32 +74,56 @@ object GrDPositiveTone {
             return fract((q.x + q.y) * q.x);
         }
 
+        float3 softKneeCompress(float3 col) {
+            float inLum = dot(col, float3(0.299, 0.587, 0.114));
+            if (inLum > 0.70) {
+                float h = inLum - 0.70;
+                float kneeLum = 0.70 + 0.255 * (1.0 - exp(-h * 3.92));
+                col = col * (kneeLum / max(inLum, 0.0001));
+            }
+            return clamp(col, 0.0, 1.0);
+        }
+
+        float3 gammaLift093(float3 x) {
+            float3 safeX = max(x, float3(0.0001));
+            return clamp(exp(log(safeX) * 0.93), 0.0, 1.0);
+        }
+
         float3 gradeGrDPositive(float3 src, float3 bloomSrc, float2 uv, float2 fragCoord) {
-            float3 col = clamp(src * evMul, 0.0, 1.45);
-            float3 bloomCol = clamp(bloomSrc * evMul, 0.0, 1.45);
+            // 1. Exposure + soft knee highlight roll-off above luminance 0.70
+            float3 col = softKneeCompress(clamp(src * evMul, 0.0, 1.45));
+            float3 bloomCol = softKneeCompress(clamp(bloomSrc * evMul, 0.0, 1.45));
 
-            // Soft creamy highlight roll-off above 0.56
-            float3 excess = max(col - 0.56, 0.0);
-            float3 rolled = clamp(col - excess * 0.34 * (excess / (excess + 0.30)), 0.0, 1.0);
+            // 2. Gamma / midtone lift (0.93) + lifted matte blacks (0.08) + creamy white point (0.95)
+            //    mix(0.08, 0.95, gamma) yields soft ~0.84 effective contrast with open shadows.
+            float3 liftedMid = gammaLift093(col);
+            float3 c = mix(float3(0.08, 0.08, 0.08), float3(0.955, 0.950, 0.938), liftedMid);
+            // Soft toe reinforcement matching mix(vec3(0.08), color, 0.90) floor without crushing darks
+            c = max(c, float3(0.08));
 
-            // Very gentle S-curve (global contrast 0.80) + lifted matte blacks (~0.085)
-            float3 linT = clamp((rolled - 0.5) * 0.80 + 0.5, 0.0, 1.0);
-            float3 smoothT = rolled * rolled * (3.0 - 2.0 * rolled);
-            float3 curved = clamp(linT * 0.72 + smoothT * 0.28, 0.0, 1.0);
-            float3 c = mix(float3(0.015, 0.016, 0.018), float3(0.962, 0.958, 0.946), curved);
-
-            // Soft highlight diffusion / gentle analog halation (0.10 blend on highlights)
+            // 3. Soft highlight bloom / hazy glow (luma > 0.68, blended back at 0.12)
             float bLum = dot(bloomCol, float3(0.299, 0.587, 0.114));
-            float diffW = smoothstep(0.66, 0.94, bLum) * 0.10;
-            float3 creamyBloom = clamp(bloomCol * float3(1.0, 0.988, 0.960), 0.0, 1.0);
-            c = mix(c, max(c, creamyBloom), diffW);
+            float bloomW = smoothstep(0.68, 0.95, bLum) * 0.12;
+            float3 creamyBloom = clamp(bloomCol * float3(1.0, 0.992, 0.976), 0.0, 1.0);
+            c = mix(c, max(c, creamyBloom), bloomW);
 
-            // Global saturation -14% (0.86)
+            // 4. Global saturation -14% (0.86)
             float lum0 = dot(c, float3(0.299, 0.587, 0.114));
             c = clamp(float3(lum0) + (c - float3(lum0)) * 0.86, 0.0, 1.0);
 
-            // HSL color calibration: muted sage greens (+10 deg toward cyan/emerald, -25% sat, +luma),
-            // -23% yellow saturation, and muted airy cyan sky
+            // 5. Foliage / Green channel direct shift toward emerald/cyan (g > r && g > b)
+            float greenDom = max(c.g - max(c.r, c.b), 0.0);
+            float greenMask = smoothstep(0.004, 0.095, greenDom) * smoothstep(0.015, 0.085, c.g - c.r);
+            if (greenMask > 0.001) {
+                float3 em = c;
+                em.r = c.r * 0.94;
+                em.b = c.b + max(c.g - c.r, 0.0) * 0.14;
+                float emLum = dot(em, float3(0.299, 0.587, 0.114));
+                em = float3(emLum) + (em - float3(emLum)) * 0.76 + float3(0.03);
+                c = mix(c, clamp(em, 0.0, 1.0), greenMask);
+            }
+
+            // 6. Selective HSL tuning: suppress neon yellow-green bias, mute sky blues (-18% sat, +luma)
             float maxC = max(c.r, max(c.g, c.b));
             float minC = min(c.r, min(c.g, c.b));
             float d = maxC - minC;
@@ -108,53 +141,47 @@ object GrDPositiveTone {
                 }
 
                 float satMask = smoothstep(0.05, 0.18, s);
-                float greenWeight = smoothstep(54.0, 82.0, h) * (1.0 - smoothstep(145.0, 172.0, h)) * satMask;
-                float yellowWeight = smoothstep(34.0, 52.0, h) * (1.0 - smoothstep(70.0, 96.0, h)) * satMask;
-                float skyWeight = smoothstep(182.0, 205.0, h) * (1.0 - smoothstep(232.0, 255.0, h))
-                    * smoothstep(0.08, 0.24, s) * smoothstep(0.26, 0.48, l);
+                float yellowGreenWeight = smoothstep(38.0, 58.0, h) * (1.0 - smoothstep(80.0, 104.0, h)) * satMask;
+                float skyWeight = smoothstep(182.0, 206.0, h) * (1.0 - smoothstep(236.0, 258.0, h))
+                    * smoothstep(0.07, 0.22, s) * smoothstep(0.24, 0.46, l);
 
-                // +10 deg shift toward cyan/emerald on greens, -8 deg on blue sky
-                h = mod(h + 10.0 * greenWeight - 8.0 * skyWeight + 360.0, 360.0);
+                // Gently rotate yellow-green toward cool sage (+10 deg) and blue sky toward cyan (-8 deg)
+                h = mod(h + 10.0 * yellowGreenWeight - 8.0 * skyWeight + 360.0, 360.0);
 
-                // Reduce green (-25%), yellow (-23%), and sky (-18%) saturation
-                float gyDesat = max(0.25 * greenWeight, 0.23 * yellowWeight);
-                s = clamp(s * (1.0 - gyDesat) * (1.0 - 0.18 * skyWeight), 0.0, 1.0);
+                // Suppress yellow-green saturation (-22%) and sky blue saturation (-18%)
+                s = clamp(s * (1.0 - 0.22 * yellowGreenWeight) * (1.0 - 0.18 * skyWeight), 0.0, 1.0);
 
-                // Lift green & sky luminance softly for airy pastel foliage & sky
-                l = clamp(
-                    l + 0.042 * greenWeight * (1.0 - l * 0.55) + 0.028 * skyWeight * (1.0 - l * 0.50),
-                    0.0,
-                    1.0
-                );
+                // Lift blue/cyan sky brightness gently for soft muted cyan sky
+                l = clamp(l + 0.028 * skyWeight * (1.0 - l * 0.45), 0.0, 1.0);
 
                 float chromaOut = (1.0 - abs(2.0 * l - 1.0)) * s;
                 float3 rgbPrime = clamp(abs(mod(h / 60.0 + float3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
                 c = clamp(float3(l) + chromaOut * (rgbPrime - 0.5), 0.0, 1.0);
             }
 
-            // Neutral white balance with delicate midtone warmth ONLY (shadows stay neutral matte)
+            // 7. Neutral-cool / creamy midtone balance (no excessive yellow cast)
             float mLum = dot(c, float3(0.299, 0.587, 0.114));
-            float dMid = mLum - 0.54;
-            float midBell = exp(-(dMid * dMid) / 0.085) * smoothstep(0.16, 0.34, mLum);
-            c = clamp(c + float3(0.014, 0.006, -0.010) * midBell, 0.0, 1.0);
+            float dMid = mLum - 0.52;
+            float midBell = exp(-(dMid * dMid) / 0.09) * smoothstep(0.16, 0.34, mLum);
+            c = clamp(c + float3(-0.004, 0.002, 0.008) * midBell, 0.0, 1.0);
 
             // Optional flash falloff
             if (flashStrength > 0.001) {
                 float2 fd = uv - float2(0.5, 0.5);
                 float fCenter = exp(-dot(fd, fd) * 4.2);
-                c *= (1.0 + fCenter * flashStrength * 0.24 - (1.0 - fCenter) * flashStrength * 0.12);
+                c *= (1.0 + fCenter * flashStrength * 0.22 - (1.0 - fCenter) * flashStrength * 0.10);
             }
 
-            // Soft subtle vignette
+            // 8. Very gentle matte corner falloff (never crushes blacks below matte floor)
             float2 vd = uv - float2(0.5, 0.5);
-            float vig = smoothstep(0.42, 0.92, length(vd)) * 0.18;
-            c = mix(c, float3(0.075, 0.078, 0.080), vig);
+            float vig = smoothstep(0.46, 0.94, length(vd)) * 0.14;
+            c = mix(c, float3(0.080, 0.082, 0.085), vig);
 
-            // Fine organic film grain (gentle in shadows & highlights, subtle in midtones)
+            // 9. Fine monochrome analog grain concentrated in midtones (0.042)
             float gLum = dot(c, float3(0.299, 0.587, 0.114));
-            float gWeight = 0.35 + 0.65 * (4.0 * gLum * (1.0 - gLum));
-            float n = (hash21(fragCoord) + hash21(fragCoord + float2(17.0, 31.0)) - 1.0) * 0.018 * gWeight;
-            c += float3(n, n * 0.98, n * 1.02);
+            float midGrainWeight = 4.0 * gLum * (1.0 - gLum);
+            float n = (hash21(fragCoord) + hash21(fragCoord + float2(17.0, 31.0)) - 1.0) * 0.042 * midGrainWeight;
+            c += float3(n);
 
             return clamp(c, 0.0, 1.0);
         }
@@ -164,27 +191,36 @@ object GrDPositiveTone {
             float2 uv = clamp(fragCoord / safeRes, 0.0, 1.0);
             float4 center = inputShader.eval(fragCoord);
 
-            // Thin ~0.85px vintage optical blur (removes S25 Ultra ISP digital crispness, zero sharpening)
-            float r = 0.85;
-            float d = 0.65;
-            float3 soft = center.rgb * 0.28
+            // 9-tap soft Gaussian blur at radius ~0.95px (mixed 45% with original; zero sharpening)
+            float r = 0.95;
+            float d = r * 0.7071;
+            float3 blurred = center.rgb * 0.20
                 + (inputShader.eval(fragCoord + float2(r, 0.0)).rgb
                  + inputShader.eval(fragCoord - float2(r, 0.0)).rgb
                  + inputShader.eval(fragCoord + float2(0.0, r)).rgb
-                 + inputShader.eval(fragCoord - float2(0.0, r)).rgb) * 0.115
+                 + inputShader.eval(fragCoord - float2(0.0, r)).rgb) * 0.12
                 + (inputShader.eval(fragCoord + float2(d, d)).rgb
                  + inputShader.eval(fragCoord + float2(-d, d)).rgb
                  + inputShader.eval(fragCoord + float2(d, -d)).rgb
-                 + inputShader.eval(fragCoord + float2(-d, -d)).rgb) * 0.065;
+                 + inputShader.eval(fragCoord + float2(-d, -d)).rgb) * 0.08;
+            float3 soft = mix(center.rgb, blurred, 0.45);
 
-            // Wider highlight diffusion taps (~3.2px radius)
-            float b = 3.2;
-            float3 bloomSrc = (
-                inputShader.eval(fragCoord + float2(b, b)).rgb +
-                inputShader.eval(fragCoord + float2(-b, b)).rgb +
-                inputShader.eval(fragCoord + float2(b, -b)).rgb +
-                inputShader.eval(fragCoord + float2(-b, -b)).rgb
+            // Soft 8-tap highlight bloom source (~3.4px & ~5.8px radius)
+            float b1 = 3.4;
+            float b2 = 5.8;
+            float3 bloomRing1 = (
+                inputShader.eval(fragCoord + float2(b1, b1)).rgb +
+                inputShader.eval(fragCoord + float2(-b1, b1)).rgb +
+                inputShader.eval(fragCoord + float2(b1, -b1)).rgb +
+                inputShader.eval(fragCoord + float2(-b1, -b1)).rgb
             ) * 0.25;
+            float3 bloomRing2 = (
+                inputShader.eval(fragCoord + float2(b2, 0.0)).rgb +
+                inputShader.eval(fragCoord - float2(b2, 0.0)).rgb +
+                inputShader.eval(fragCoord + float2(0.0, b2)).rgb +
+                inputShader.eval(fragCoord - float2(0.0, b2)).rgb
+            ) * 0.25;
+            float3 bloomSrc = bloomRing1 * 0.60 + bloomRing2 * 0.40;
 
             return half4(gradeGrDPositive(soft, bloomSrc, uv, fragCoord), 1.0);
         }
@@ -211,8 +247,10 @@ object GrDPositiveTone {
 
     /**
      * Exact CPU pipeline counterpart to [AGSL_SHADER] for still photo export and GR D POS video frames:
-     * 0.85px isotropic optical blur -> lifted matte curve -> soft highlight diffusion ->
-     * sage green +10 deg shift & desaturation -> muted cyan sky -> fine organic grain.
+     * 9-tap soft optical blur (~0.95px mixed 45%) -> soft-knee roll-off (>0.70) -> gamma 0.93 lift ->
+     * lifted matte blacks (0.08) -> highlight bloom (>0.68 @ 0.12) -> global sat 0.86 ->
+     * emerald-sage foliage & yellow-green suppression -> muted cyan sky -> neutral-cool midtones ->
+     * fine monochrome midtone grain (0.042).
      */
     fun applyFullPipeline(
         src: Bitmap,
@@ -226,8 +264,9 @@ object GrDPositiveTone {
         val srcPx = IntArray(w * h)
         src.getPixels(srcPx, 0, w, 0, 0, w, h)
 
-        // 1. Thin ~0.85px isotropic Gaussian blur (matches AGSL main weights, zero sharpening)
+        // 1. 9-tap soft Gaussian blur (~0.95px radius) blended 45% with original (zero sharpening)
         val softPx = IntArray(w * h)
+        val invMix = 1f - BLUR_MIX
         for (y in 0 until h) {
             val yM = (y - 1).coerceAtLeast(0)
             val yP = (y + 1).coerceAtMost(h - 1)
@@ -248,21 +287,29 @@ object GrDPositiveTone {
                 val cDL = srcPx[rowP + xM]
                 val cDR = srcPx[rowP + xP]
 
-                val sr = ((c00 shr 16) and 0xFF) * 0.28f +
+                val origR = (c00 shr 16) and 0xFF
+                val origG = (c00 shr 8) and 0xFF
+                val origB = c00 and 0xFF
+
+                val blurR = origR * 0.20f +
                     (((cL shr 16) and 0xFF) + ((cR shr 16) and 0xFF) +
-                        ((cU shr 16) and 0xFF) + ((cD shr 16) and 0xFF)) * 0.115f +
+                        ((cU shr 16) and 0xFF) + ((cD shr 16) and 0xFF)) * 0.12f +
                     (((cUL shr 16) and 0xFF) + ((cUR shr 16) and 0xFF) +
-                        ((cDL shr 16) and 0xFF) + ((cDR shr 16) and 0xFF)) * 0.065f
+                        ((cDL shr 16) and 0xFF) + ((cDR shr 16) and 0xFF)) * 0.08f
 
-                val sg = ((c00 shr 8) and 0xFF) * 0.28f +
+                val blurG = origG * 0.20f +
                     (((cL shr 8) and 0xFF) + ((cR shr 8) and 0xFF) +
-                        ((cU shr 8) and 0xFF) + ((cD shr 8) and 0xFF)) * 0.115f +
+                        ((cU shr 8) and 0xFF) + ((cD shr 8) and 0xFF)) * 0.12f +
                     (((cUL shr 8) and 0xFF) + ((cUR shr 8) and 0xFF) +
-                        ((cDL shr 8) and 0xFF) + ((cDR shr 8) and 0xFF)) * 0.065f
+                        ((cDL shr 8) and 0xFF) + ((cDR shr 8) and 0xFF)) * 0.08f
 
-                val sb = (c00 and 0xFF) * 0.28f +
-                    ((cL and 0xFF) + (cR and 0xFF) + (cU and 0xFF) + (cD and 0xFF)) * 0.115f +
-                    ((cUL and 0xFF) + (cUR and 0xFF) + (cDL and 0xFF) + (cDR and 0xFF)) * 0.065f
+                val blurB = origB * 0.20f +
+                    ((cL and 0xFF) + (cR and 0xFF) + (cU and 0xFF) + (cD and 0xFF)) * 0.12f +
+                    ((cUL and 0xFF) + (cUR and 0xFF) + (cDL and 0xFF) + (cDR and 0xFF)) * 0.08f
+
+                val sr = origR * invMix + blurR * BLUR_MIX
+                val sg = origG * invMix + blurG * BLUR_MIX
+                val sb = origB * invMix + blurB * BLUR_MIX
 
                 softPx[row + x] = (0xFF shl 24) or
                     (sr.toInt().coerceIn(0, 255) shl 16) or
@@ -271,16 +318,23 @@ object GrDPositiveTone {
             }
         }
 
-        // 2. Tone curve LUT + HSL calibration + fine organic grain
+        // 2. Soft highlight bloom source (blurred low-res extraction above luminance 0.68)
+        val tinyW = (w / 6).coerceIn(64, 180)
+        val tinyH = ((tinyW.toFloat() / w) * h).toInt().coerceIn(64, 240)
+        val softBaseBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        softBaseBmp.setPixels(softPx, 0, w, 0, 0, w, h)
+        val bloomSmall = Bitmap.createScaledBitmap(softBaseBmp, tinyW, tinyH, true)
+        softBaseBmp.recycle()
+        val bloomFull = Bitmap.createScaledBitmap(bloomSmall, w, h, true)
+        bloomSmall.recycle()
+        val bloomPx = IntArray(w * h)
+        bloomFull.getPixels(bloomPx, 0, w, 0, 0, w, h)
+        bloomFull.recycle()
+
+        // 3. Tone curve + highlight bloom + selective color + neutral-cool midtones + monochrome grain
         val evMul = 2f.pow(evStep * 0.44f)
-        val curvedLut = FloatArray(256)
-        for (i in 0..255) {
-            val col = (i / 255f * evMul).coerceIn(0f, 1.45f)
-            val excess = max(col - SHOULDER_START, 0f)
-            val rolled = (col - excess * 0.34f * (excess / (excess + 0.30f))).coerceIn(0f, 1f)
-            val linT = ((rolled - 0.5f) * CONTRAST + 0.5f).coerceIn(0f, 1f)
-            val smoothT = rolled * rolled * (3f - 2f * rolled)
-            curvedLut[i] = (linT * 0.72f + smoothT * 0.28f).coerceIn(0f, 1f)
+        val gammaLut = FloatArray(256) { i ->
+            (i / 255f).coerceAtLeast(0.0001f).pow(GAMMA_MIDTONE_LIFT).coerceIn(0f, 1f)
         }
 
         var rngState = (seed xor 0x5DEECE66DL).toInt()
@@ -300,9 +354,55 @@ object GrDPositiveTone {
                 val idx = rowOff + x
                 val px = softPx[idx]
 
-                var r = 0.015f + (0.962f - 0.015f) * curvedLut[(px shr 16) and 0xFF]
-                var g = 0.016f + (0.958f - 0.016f) * curvedLut[(px shr 8) and 0xFF]
-                var b = 0.018f + (0.946f - 0.018f) * curvedLut[px and 0xFF]
+                // Exposure + soft-knee highlight compression above luminance 0.70
+                var r0 = (((px shr 16) and 0xFF) / 255f * evMul).coerceIn(0f, 1.45f)
+                var g0 = (((px shr 8) and 0xFF) / 255f * evMul).coerceIn(0f, 1.45f)
+                var b0 = ((px and 0xFF) / 255f * evMul).coerceIn(0f, 1.45f)
+                val inLum = 0.299f * r0 + 0.587f * g0 + 0.114f * b0
+                if (inLum > SHOULDER_START) {
+                    val hExcess = inLum - SHOULDER_START
+                    val kneeLum = SHOULDER_START + HIGHLIGHT_KNEE_RANGE * (1f - exp((-hExcess * 3.92f).toDouble()).toFloat())
+                    val ratio = kneeLum / max(inLum, 0.0001f)
+                    r0 *= ratio
+                    g0 *= ratio
+                    b0 *= ratio
+                }
+                r0 = r0.coerceIn(0f, 1f)
+                g0 = g0.coerceIn(0f, 1f)
+                b0 = b0.coerceIn(0f, 1f)
+
+                // Gamma / midtone lift (0.93) + lifted matte blacks (0.08) + creamy white point (~0.95)
+                val gr = gammaLut[(r0 * 255f).toInt().coerceIn(0, 255)]
+                val gg = gammaLut[(g0 * 255f).toInt().coerceIn(0, 255)]
+                val gb = gammaLut[(b0 * 255f).toInt().coerceIn(0, 255)]
+                var r = max(BLACK_LIFT, BLACK_LIFT + (WHITE_R - BLACK_LIFT) * gr)
+                var g = max(BLACK_LIFT, BLACK_LIFT + (WHITE_G - BLACK_LIFT) * gg)
+                var b = max(BLACK_LIFT, BLACK_LIFT + (WHITE_B - BLACK_LIFT) * gb)
+
+                // Soft highlight bloom / hazy glow (luma > 0.68, blended back at 0.12)
+                val bpx = bloomPx[idx]
+                var br = (((bpx shr 16) and 0xFF) / 255f * evMul).coerceIn(0f, 1.45f)
+                var bg = (((bpx shr 8) and 0xFF) / 255f * evMul).coerceIn(0f, 1.45f)
+                var bb = ((bpx and 0xFF) / 255f * evMul).coerceIn(0f, 1.45f)
+                val bInLum = 0.299f * br + 0.587f * bg + 0.114f * bb
+                if (bInLum > SHOULDER_START) {
+                    val hExcess = bInLum - SHOULDER_START
+                    val kneeLum = SHOULDER_START + HIGHLIGHT_KNEE_RANGE * (1f - exp((-hExcess * 3.92f).toDouble()).toFloat())
+                    val ratio = kneeLum / max(bInLum, 0.0001f)
+                    br *= ratio
+                    bg *= ratio
+                    bb *= ratio
+                }
+                val bLum = (0.299f * br + 0.587f * bg + 0.114f * bb).coerceIn(0f, 1f)
+                if (bLum > BLOOM_THRESHOLD) {
+                    val bloomW = smoothstep(BLOOM_THRESHOLD, 0.95f, bLum) * HIGHLIGHT_DIFFUSION_BLEND
+                    val cbR = (br * 1.000f).coerceIn(0f, 1f)
+                    val cbG = (bg * 0.992f).coerceIn(0f, 1f)
+                    val cbB = (bb * 0.976f).coerceIn(0f, 1f)
+                    r = r + (max(r, cbR) - r) * bloomW
+                    g = g + (max(g, cbG) - g) * bloomW
+                    b = b + (max(b, cbB) - b) * bloomW
+                }
 
                 // Global saturation -14% (0.86)
                 val lum0 = 0.299f * r + 0.587f * g + 0.114f * b
@@ -310,7 +410,24 @@ object GrDPositiveTone {
                 g = (lum0 + (g - lum0) * GLOBAL_SATURATION).coerceIn(0f, 1f)
                 b = (lum0 + (b - lum0) * GLOBAL_SATURATION).coerceIn(0f, 1f)
 
-                // HSL calibration: sage green +10 deg shift, -25% green / -23% yellow sat, airy cyan sky
+                // Direct Foliage / Green channel shift toward emerald/cyan (g > r && g > b)
+                val greenDom = max(g - max(r, b), 0f)
+                val greenMask = smoothstep(0.004f, 0.095f, greenDom) * smoothstep(0.015f, 0.085f, g - r)
+                if (greenMask > 0.001f) {
+                    val emR = r * GREEN_RED_MUL
+                    val emG = g
+                    val emB = b + max(g - r, 0f) * GREEN_BLUE_ADD_FACTOR
+                    val emLum = 0.299f * emR + 0.587f * emG + 0.114f * emB
+                    val greenSatMul = 1f - GREEN_SAT_REDUCTION
+                    val finalEmR = (emLum + (emR - emLum) * greenSatMul + GREEN_LUMA_BOOST).coerceIn(0f, 1f)
+                    val finalEmG = (emLum + (emG - emLum) * greenSatMul + GREEN_LUMA_BOOST).coerceIn(0f, 1f)
+                    val finalEmB = (emLum + (emB - emLum) * greenSatMul + GREEN_LUMA_BOOST).coerceIn(0f, 1f)
+                    r = r + (finalEmR - r) * greenMask
+                    g = g + (finalEmG - g) * greenMask
+                    b = b + (finalEmB - b) * greenMask
+                }
+
+                // Selective HSL tuning: yellow-green suppression & muted cyan sky
                 val maxC = max(r, max(g, b))
                 val minC = min(r, min(g, b))
                 val d = maxC - minC
@@ -325,16 +442,13 @@ object GrDPositiveTone {
                     }
 
                     val satMask = smoothstep(0.05f, 0.18f, s)
-                    val greenWeight = smoothstep(54f, 82f, hDeg) * (1f - smoothstep(145f, 172f, hDeg)) * satMask
-                    val yellowWeight = smoothstep(34f, 52f, hDeg) * (1f - smoothstep(70f, 96f, hDeg)) * satMask
-                    val skyWeight = smoothstep(182f, 205f, hDeg) * (1f - smoothstep(232f, 255f, hDeg)) *
-                        smoothstep(0.08f, 0.24f, s) * smoothstep(0.26f, 0.48f, l)
+                    val yellowGreenWeight = smoothstep(38f, 58f, hDeg) * (1f - smoothstep(80f, 104f, hDeg)) * satMask
+                    val skyWeight = smoothstep(182f, 206f, hDeg) * (1f - smoothstep(236f, 258f, hDeg)) *
+                        smoothstep(0.07f, 0.22f, s) * smoothstep(0.24f, 0.46f, l)
 
-                    hDeg = ((hDeg + GREEN_HUE_SHIFT_DEG * greenWeight + SKY_HUE_SHIFT_DEG * skyWeight + 360f) % 360f)
-                    val gyDesat = max(GREEN_SAT_REDUCTION * greenWeight, YELLOW_SAT_REDUCTION * yellowWeight)
-                    s = (s * (1f - gyDesat) * (1f - SKY_SAT_REDUCTION * skyWeight)).coerceIn(0f, 1f)
-                    l = (l + GREEN_LUMA_BOOST * greenWeight * (1f - l * 0.55f) +
-                        SKY_LUMA_BOOST * skyWeight * (1f - l * 0.50f)).coerceIn(0f, 1f)
+                    hDeg = (hDeg + GREEN_HUE_SHIFT_DEG * yellowGreenWeight + SKY_HUE_SHIFT_DEG * skyWeight + 360f) % 360f
+                    s = (s * (1f - YELLOW_SAT_REDUCTION * yellowGreenWeight) * (1f - SKY_SAT_REDUCTION * skyWeight)).coerceIn(0f, 1f)
+                    l = (l + SKY_LUMA_BOOST * skyWeight * (1f - l * 0.45f)).coerceIn(0f, 1f)
 
                     val chromaOut = (1f - abs(2f * l - 1f)) * s
                     val h6 = hDeg / 60f
@@ -346,22 +460,22 @@ object GrDPositiveTone {
                     b = (l + chromaOut * (pb - 0.5f)).coerceIn(0f, 1f)
                 }
 
-                // Neutral white balance with soft midtone warmth only (shadows stay neutral matte)
+                // Neutral-cool / creamy midtone balance (no excessive yellow cast)
                 val mLum = 0.299f * r + 0.587f * g + 0.114f * b
-                val dMid = mLum - 0.54f
-                val midBell = exp((-(dMid * dMid) / 0.085f).toDouble()).toFloat() * smoothstep(0.16f, 0.34f, mLum)
-                r = (r + 0.014f * midBell).coerceIn(0f, 1f)
-                g = (g + 0.006f * midBell).coerceIn(0f, 1f)
-                b = (b - 0.010f * midBell).coerceIn(0f, 1f)
+                val dMid = mLum - 0.52f
+                val midBell = exp((-(dMid * dMid) / 0.09f).toDouble()).toFloat() * smoothstep(0.16f, 0.34f, mLum)
+                r = (r - 0.004f * midBell).coerceIn(0f, 1f)
+                g = (g + 0.002f * midBell).coerceIn(0f, 1f)
+                b = (b + 0.008f * midBell).coerceIn(0f, 1f)
 
                 // Optional flash & gel
                 val uvx = x * invW
+                val dx = uvx - 0.5f
+                val dy = uvy - 0.5f
                 if (flashStrength > 0f || gelColor != null) {
-                    val dx = uvx - 0.5f
-                    val dy = uvy - 0.5f
                     val fc = exp((-(dx * dx + dy * dy) * 4.2f).toDouble()).toFloat()
                     if (flashStrength > 0f) {
-                        val boost = 1f + fc * flashStrength * 0.24f - (1f - fc) * flashStrength * 0.12f
+                        val boost = 1f + fc * flashStrength * 0.22f - (1f - fc) * flashStrength * 0.10f
                         r *= boost; g *= boost; b *= boost
                     }
                     if (gelColor != null) {
@@ -372,61 +486,26 @@ object GrDPositiveTone {
                     }
                 }
 
-                // Fine organic film grain
+                // Very gentle matte corner falloff (matches AGSL shader; never crushes blacks)
+                val vig = smoothstep(0.46f, 0.94f, hypot(dx, dy)) * VIGNETTE_STRENGTH
+                r = r + (0.080f - r) * vig
+                g = g + (0.082f - g) * vig
+                b = b + (0.085f - b) * vig
+
+                // Fine monochrome analog grain concentrated in midtones (0.042)
                 val gLum = 0.299f * r + 0.587f * g + 0.114f * b
-                val gWeight = 0.35f + 0.65f * (4f * gLum * (1f - gLum))
-                val n = (nextUnitFloat() + nextUnitFloat() - 1f) * 0.018f * gWeight
+                val midGrainWeight = 4f * gLum * (1f - gLum)
+                val n = (nextUnitFloat() + nextUnitFloat() - 1f) * GRAIN_AMOUNT * midGrainWeight
 
                 val outR = ((r + n).coerceIn(0f, 1f) * 255f).toInt()
-                val outG = ((g + n * 0.98f).coerceIn(0f, 1f) * 255f).toInt()
-                val outB = ((b + n * 1.02f).coerceIn(0f, 1f) * 255f).toInt()
+                val outG = ((g + n).coerceIn(0f, 1f) * 255f).toInt()
+                val outB = ((b + n).coerceIn(0f, 1f) * 255f).toInt()
                 softPx[idx] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
             }
         }
 
         val graded = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         graded.setPixels(softPx, 0, w, 0, 0, w, h)
-
-        // 3. Soft creamy highlight diffusion (~0.10f blend on highlight areas, no sharpening)
-        val tinyW = (w / 6).coerceIn(64, 180)
-        val tinyH = ((tinyW.toFloat() / w) * h).toInt().coerceIn(64, 240)
-        val tiny = Bitmap.createScaledBitmap(graded, tinyW, tinyH, true)
-        val glowPx = IntArray(tinyW * tinyH)
-        tiny.getPixels(glowPx, 0, tinyW, 0, 0, tinyW, tinyH)
-        tiny.recycle()
-        for (i in glowPx.indices) {
-            val c = glowPx[i]
-            val r = (c shr 16) and 0xFF
-            val g = (c shr 8) and 0xFF
-            val b = c and 0xFF
-            val lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
-            if (lum > 0.66f) {
-                val wHighlight = smoothstep(0.66f, 0.94f, lum)
-                val or = (r * wHighlight).toInt().coerceIn(0, 255)
-                val og = (g * 0.988f * wHighlight).toInt().coerceIn(0, 255)
-                val ob = (b * 0.960f * wHighlight).toInt().coerceIn(0, 255)
-                glowPx[i] = (0xFF shl 24) or (or shl 16) or (og shl 8) or ob
-            } else {
-                glowPx[i] = 0xFF shl 24
-            }
-        }
-        val glowSmall = Bitmap.createBitmap(tinyW, tinyH, Bitmap.Config.ARGB_8888)
-        glowSmall.setPixels(glowPx, 0, tinyW, 0, 0, tinyW, tinyH)
-        val glowFull = Bitmap.createScaledBitmap(glowSmall, w, h, true)
-        glowSmall.recycle()
-
-        val canvas = Canvas(graded)
-        canvas.drawBitmap(
-            glowFull,
-            0f,
-            0f,
-            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
-                alpha = (HIGHLIGHT_DIFFUSION_BLEND * 255f).toInt().coerceIn(16, 42)
-            }
-        )
-        glowFull.recycle()
-
         return graded
     }
 }

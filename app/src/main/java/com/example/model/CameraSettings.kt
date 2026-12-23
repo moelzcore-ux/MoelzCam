@@ -38,7 +38,8 @@ data class CameraControlState(
     val filmAdvanceCount: Int = 0,
     val swirlyBokehEnabled: Boolean = false,
     val super8Fps: Int = 18, // 18 or 24 fps for VID 8
-    val filmRollId: String = "xpro_slide"
+    val filmRollId: String = "xpro_slide",
+    val isFrameEnabled: Boolean = true // Camera 67: flat 6x7 scan border ON/OFF
 ) {
     companion object {
         val ZOOM_CAPTIONS = listOf("", "HELLO", "MEMORIES", "TOKYO", "LOVE", "VACATION")

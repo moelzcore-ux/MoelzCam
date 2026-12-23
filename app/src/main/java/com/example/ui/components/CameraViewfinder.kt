@@ -15,11 +15,16 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -57,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,9 +97,12 @@ import com.example.film.FilmRollCatalog
 import com.example.film.FilmStockProfiles
 import com.example.film.GrDPositiveTone
 import com.example.film.InsAPolaroidTone
+import com.example.film.Portra67Tone
+import com.example.film.Vision500TTone
 import com.example.model.AspectRatioOption
 import com.example.model.CameraControlState
 import com.example.model.CameraSpec
+import com.example.model.CustomCameraProfile
 import com.example.ui.theme.CormorantGaramondFamily
 import com.example.ui.theme.DarkroomBlack
 import com.example.ui.theme.DarkroomTextMuted
@@ -101,9 +110,11 @@ import com.example.ui.theme.DarkroomTextPrimary
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ShutterRed
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 class CameraCaptureBridge(
@@ -190,10 +201,19 @@ fun AnalogViewfinderBox(
     isOpticalRangefinder: Boolean = false,
     enableTapToFocus: Boolean = false,
     showEvSlider: Boolean = false,
+    enableHardwareEv: Boolean = showEvSlider,
     evValue: Float = controls.evStep,
     onEvChange: ((Float) -> Unit)? = null,
+    onExposureRangeChanged: ((Float, Float, Float) -> Unit)? = null,
+    showScanFramePreview: Boolean = false,
     applyLiveFilterPreview: Boolean = false,
     onWaistFinderToggle: (() -> Unit)? = null,
+    onZoomRangeChanged: ((Float, Float) -> Unit)? = null,
+    enableBokehExtension: Boolean = false,
+    maxZoomCap: Float = 4.0f,
+    zoomOverride: Float? = null,
+    onBokehStateChanged: ((Boolean) -> Unit)? = null,
+    cornerRadiusDp: Float = 8f,
     onBridgeReady: (CameraCaptureBridge) -> Unit,
     sampleFallback: () -> Bitmap
 ) {
@@ -226,39 +246,181 @@ fun AnalogViewfinderBox(
         }
     }
 
-    LaunchedEffect(hasCameraPermission, controls.isSelfieFrontCamera) {
-        if (hasCameraPermission) {
-            runCatching {
-                cameraController.cameraSelector = if (controls.isSelfieFrontCamera) {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_BACK_CAMERA
+    var lastBoundSelectorTag by remember { mutableStateOf<String?>(null) }
+    var bindVersion by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(hasCameraPermission, controls.isSelfieFrontCamera, enableBokehExtension, lifecycleOwner) {
+        if (!hasCameraPermission) {
+            lastBoundSelectorTag = null
+            onBokehStateChanged?.invoke(false)
+            return@LaunchedEffect
+        }
+        val baseSelector = if (controls.isSelfieFrontCamera) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
+        val baseTag = if (controls.isSelfieFrontCamera) "front" else "back"
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+
+        if (!enableBokehExtension) {
+            if (lastBoundSelectorTag != baseTag) {
+                runCatching {
+                    if (lastBoundSelectorTag != null) {
+                        cameraController.unbind()
+                    }
+                    cameraController.cameraSelector = baseSelector
+                    cameraController.bindToLifecycle(lifecycleOwner)
+                    lastBoundSelectorTag = baseTag
+                    bindVersion++
                 }
-                cameraController.bindToLifecycle(lifecycleOwner)
+            }
+            onBokehStateChanged?.invoke(false)
+            return@LaunchedEffect
+        }
+
+        val bokehSelector = suspendCancellableCoroutine<CameraSelector?> { cont ->
+            runCatching {
+                val providerFuture = ProcessCameraProvider.getInstance(context)
+                providerFuture.addListener({
+                    runCatching {
+                        val provider = providerFuture.get()
+                        val extFuture = ExtensionsManager.getInstanceAsync(context, provider)
+                        extFuture.addListener({
+                            val resolved = runCatching {
+                                val manager = extFuture.get()
+                                if (manager.isExtensionAvailable(baseSelector, ExtensionMode.BOKEH)) {
+                                    manager.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.BOKEH)
+                                } else {
+                                    null
+                                }
+                            }.getOrNull()
+                            if (cont.isActive) cont.resume(resolved)
+                        }, mainExecutor)
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }, mainExecutor)
+            }.onFailure {
+                if (cont.isActive) cont.resume(null)
             }
         }
+
+        val targetTag = if (bokehSelector != null) "${baseTag}_bokeh" else baseTag
+        var activeBokeh = false
+        if (lastBoundSelectorTag != targetTag) {
+            if (bokehSelector != null) {
+                activeBokeh = runCatching {
+                    if (lastBoundSelectorTag != null) {
+                        cameraController.unbind()
+                    }
+                    cameraController.cameraSelector = bokehSelector
+                    cameraController.bindToLifecycle(lifecycleOwner)
+                    lastBoundSelectorTag = targetTag
+                    bindVersion++
+                    true
+                }.getOrElse {
+                    runCatching {
+                        cameraController.unbind()
+                        cameraController.cameraSelector = baseSelector
+                        cameraController.bindToLifecycle(lifecycleOwner)
+                        lastBoundSelectorTag = baseTag
+                        bindVersion++
+                    }
+                    false
+                }
+            } else {
+                runCatching {
+                    if (lastBoundSelectorTag != null) {
+                        cameraController.unbind()
+                    }
+                    cameraController.cameraSelector = baseSelector
+                    cameraController.bindToLifecycle(lifecycleOwner)
+                    lastBoundSelectorTag = baseTag
+                    bindVersion++
+                }
+                activeBokeh = false
+            }
+        } else {
+            activeBokeh = lastBoundSelectorTag == "${baseTag}_bokeh"
+        }
+        onBokehStateChanged?.invoke(activeBokeh)
     }
 
-    LaunchedEffect(controls.zoomFactor, controls.is52mmLens, spec.id, hasCameraPermission) {
+    val isSmoothZoomCamera = spec.id == "gr-d" ||
+        spec.id == "67" ||
+        CustomCameraProfile.isCustomCameraId(spec.id)
+    val rawDesiredZoom = when {
+        zoomOverride != null -> zoomOverride
+        spec.id == "135-m6" -> if (controls.is52mmLens) 1.75f else 1.0f
+        spec.id == "135-zoom" || spec.id == "vid-8" || isSmoothZoomCamera -> controls.zoomFactor
+        else -> 1.0f
+    }
+    val smoothZoomRatio by animateFloatAsState(
+        targetValue = rawDesiredZoom,
+        animationSpec = spring(
+            stiffness = Spring.StiffnessMediumLow,
+            dampingRatio = Spring.DampingRatioNoBouncy
+        ),
+        label = "camera_smooth_zoom"
+    )
+    val effectiveDesiredZoom = if (isSmoothZoomCamera || zoomOverride != null) smoothZoomRatio else rawDesiredZoom
+
+    LaunchedEffect(effectiveDesiredZoom, hasCameraPermission, bindVersion) {
         if (hasCameraPermission) {
-            val desiredZoom = when (spec.id) {
-                "135-m6" -> if (controls.is52mmLens) 1.75f else 1.0f
-                "135-zoom", "vid-8" -> controls.zoomFactor
-                else -> 1.0f
-            }
             runCatching {
                 val range = cameraController.cameraInfo?.zoomState?.value
                 val clamped = if (range != null) {
-                    desiredZoom.coerceIn(range.minZoomRatio, range.maxZoomRatio)
-                } else desiredZoom
+                    effectiveDesiredZoom.coerceIn(range.minZoomRatio, range.maxZoomRatio)
+                } else effectiveDesiredZoom
                 cameraController.setZoomRatio(clamped)
             }
         }
     }
 
+    DisposableEffect(
+        cameraController,
+        lifecycleOwner,
+        hasCameraPermission,
+        controls.isSelfieFrontCamera,
+        bindVersion,
+        maxZoomCap,
+        onZoomRangeChanged
+    ) {
+        val callback = onZoomRangeChanged
+        val zoomLiveData = if (hasCameraPermission && callback != null) {
+            cameraController.cameraInfo?.zoomState
+        } else null
+        val observer = androidx.lifecycle.Observer<androidx.camera.core.ZoomState> { zs ->
+            val minZ = zs.minZoomRatio.coerceAtLeast(0.5f)
+            val maxZ = zs.maxZoomRatio.coerceAtMost(maxZoomCap).coerceAtLeast(minZ + 0.5f)
+            callback?.invoke(minZ, maxZ)
+        }
+        zoomLiveData?.observe(lifecycleOwner, observer)
+        onDispose {
+            zoomLiveData?.removeObserver(observer)
+        }
+    }
+
     var hardwareEvApplied by remember { mutableStateOf(false) }
-    LaunchedEffect(evValue, showEvSlider, hasCameraPermission, cameraController) {
-        if (hasCameraPermission && showEvSlider) {
+    LaunchedEffect(hasCameraPermission, cameraController, bindVersion, onExposureRangeChanged) {
+        if (hasCameraPermission && onExposureRangeChanged != null) {
+            runCatching {
+                val expState = cameraController.cameraInfo?.exposureState
+                if (expState != null && expState.isExposureCompensationSupported) {
+                    val step = expState.exposureCompensationStep.toFloat()
+                    if (step > 0f) {
+                        val range = expState.exposureCompensationRange
+                        val minEv = (range.lower * step).coerceAtLeast(-2.0f)
+                        val maxEv = (range.upper * step).coerceAtMost(2.0f)
+                        onExposureRangeChanged(minEv, maxEv, step)
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(evValue, enableHardwareEv, hasCameraPermission, cameraController, bindVersion) {
+        if (hasCameraPermission && enableHardwareEv) {
             runCatching {
                 val expState = cameraController.cameraInfo?.exposureState
                 if (expState != null && expState.isExposureCompensationSupported) {
@@ -337,7 +499,7 @@ fun AnalogViewfinderBox(
         label = "viewfinder_aspect"
     )
 
-    val shape = if (isCircularFisheye) CircleShape else RoundedCornerShape(8.dp)
+    val shape = if (isCircularFisheye) CircleShape else RoundedCornerShape(cornerRadiusDp.dp)
 
     BoxWithConstraints(
         modifier = modifier,
@@ -434,6 +596,42 @@ fun AnalogViewfinderBox(
                                     )
                                 )
                             }
+                        } else if (profile.portra400PastelDaylight && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            runCatching {
+                                val shader = Portra67Tone.createRuntimeShader(
+                                    width = viewWidthPx.coerceAtLeast(1f),
+                                    height = viewHeightPx.coerceAtLeast(1f),
+                                    evStep = effectivePreviewEv,
+                                    flashStrength = if (controls.flashEnabled) 0.55f else 0f
+                                )
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createRuntimeShaderEffect(shader, "inputShader")
+                                )
+                            }.onFailure {
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createColorFilterEffect(
+                                        ColorMatrixColorFilter(previewAndroidColorMatrix)
+                                    )
+                                )
+                            }
+                        } else if (profile.cinemaVision500T && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            runCatching {
+                                val shader = Vision500TTone.createRuntimeShader(
+                                    width = viewWidthPx.coerceAtLeast(1f),
+                                    height = viewHeightPx.coerceAtLeast(1f),
+                                    evStep = effectivePreviewEv,
+                                    flashStrength = if (controls.flashEnabled) 0.55f else 0f
+                                )
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createRuntimeShaderEffect(shader, "inputShader")
+                                )
+                            }.onFailure {
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createColorFilterEffect(
+                                        ColorMatrixColorFilter(previewAndroidColorMatrix)
+                                    )
+                                )
+                            }
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             if (applyLiveFilterPreview || profile.insAPolaroidScan) {
                                 pv.setRenderEffect(
@@ -489,9 +687,15 @@ fun AnalogViewfinderBox(
             // Real-time film color & vignette overlay inside viewfinder
             Canvas(modifier = Modifier.fillMaxSize()) {
                 // Subtle monochrome / Vision3 500T / INS A / warmth / cool film cast preview overlay
+                val hasAgslToneShader = (
+                    profile.insAPolaroidScan ||
+                        profile.grPositiveFilm ||
+                        profile.portra400PastelDaylight ||
+                        profile.cinemaVision500T
+                    ) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 val skipCanvasTint = hasCameraPermission && (
                     (applyLiveFilterPreview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ||
-                        ((profile.insAPolaroidScan || profile.grPositiveFilm) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                        hasAgslToneShader
                     )
                 if (!skipCanvasTint) {
                     if (profile.insAPolaroidScan) {
@@ -520,10 +724,8 @@ fun AnalogViewfinderBox(
                     }
                 }
 
-                // Vignette overlay in viewfinder (skip when INS A or GR D POS AGSL shader already applies vignette)
-                if (!((profile.insAPolaroidScan || profile.grPositiveFilm) &&
-                        hasCameraPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                ) {
+                // Vignette overlay in viewfinder (skip when AGSL shader already applies vignette)
+                if (!(hasAgslToneShader && hasCameraPermission)) {
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(Color.Transparent, Color.Black.copy(alpha = profile.vignetteStrength * 0.55f)),
@@ -593,6 +795,28 @@ fun AnalogViewfinderBox(
                         center = center,
                         style = Stroke(width = 1.2f)
                     )
+                }
+
+                // Camera 67 clean flat 6x7 scan border preview (matte charcoal inner + paper-white outer)
+                if (showScanFramePreview) {
+                    val outerW = (size.width * Portra67Tone.OUTER_MARGIN_RATIO).coerceAtLeast(3f)
+                    val innerW = (size.width * Portra67Tone.INNER_BORDER_RATIO).coerceAtLeast(2f)
+                    val paperWhite = Color(0xFFFAF9F7)
+                    val matteCharcoal = Color(0xFF151514)
+
+                    // Outer paper-white scanner margin
+                    drawRect(color = paperWhite, topLeft = Offset.Zero, size = Size(size.width, outerW))
+                    drawRect(color = paperWhite, topLeft = Offset(0f, size.height - outerW), size = Size(size.width, outerW))
+                    drawRect(color = paperWhite, topLeft = Offset(0f, outerW), size = Size(outerW, (size.height - outerW * 2f).coerceAtLeast(0f)))
+                    drawRect(color = paperWhite, topLeft = Offset(size.width - outerW, outerW), size = Size(outerW, (size.height - outerW * 2f).coerceAtLeast(0f)))
+
+                    // Inner matte charcoal-black film rebate
+                    val innerSpanW = (size.width - outerW * 2f).coerceAtLeast(0f)
+                    val innerSpanH = (size.height - (outerW + innerW) * 2f).coerceAtLeast(0f)
+                    drawRect(color = matteCharcoal, topLeft = Offset(outerW, outerW), size = Size(innerSpanW, innerW))
+                    drawRect(color = matteCharcoal, topLeft = Offset(outerW, size.height - outerW - innerW), size = Size(innerSpanW, innerW))
+                    drawRect(color = matteCharcoal, topLeft = Offset(outerW, outerW + innerW), size = Size(innerW, innerSpanH))
+                    drawRect(color = matteCharcoal, topLeft = Offset(size.width - outerW - innerW, outerW + innerW), size = Size(innerW, innerSpanH))
                 }
 
             }

@@ -39,6 +39,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,7 +76,7 @@ import com.example.ui.components.MiniluxBody
 import com.example.ui.components.PenHalfFrameBody
 import com.example.ui.components.Supersampler1234Body
 import com.example.ui.components.Swirly2Body
-import com.example.ui.components.Vid8Super8Body
+import com.example.ui.components.Vid8Super8ScreenBody
 import com.example.ui.components.Wide17Body
 import com.example.ui.theme.DarkroomBlack
 import com.example.ui.theme.DarkroomSurface
@@ -111,7 +112,8 @@ fun CameraShootingScreen(
     onGenerateSampleScene: () -> android.graphics.Bitmap,
     onOpenLibrary: () -> Unit,
     onOpenGallery: () -> Unit,
-    onClearToast: () -> Unit
+    onClearToast: () -> Unit,
+    onHardwareBokehStateChanged: (Boolean) -> Unit = {}
 ) {
     BackHandler { onOpenLibrary() }
 
@@ -122,6 +124,22 @@ fun CameraShootingScreen(
 
     var captureBridge by remember { mutableStateOf<CameraCaptureBridge?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
+    var vid8MinZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableStateOf(1.0f) }
+    var vid8MaxZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableStateOf(2.5f) }
+    var grDMinZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(1.0f) }
+    var grDMaxZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(5.0f) }
+    var grDBokehActive by remember(spec.id, controls.isSelfieFrontCamera) { mutableStateOf(false) }
+    var grDLiveEv by remember(spec.id, controls.evStep) { mutableFloatStateOf(controls.evStep) }
+    var grDLiveZoom by remember(spec.id, controls.zoomFactor) { mutableFloatStateOf(controls.zoomFactor) }
+    var cam67MinZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(1.0f) }
+    var cam67MaxZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(5.0f) }
+    var cam67MinEv by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(-2.0f) }
+    var cam67MaxEv by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(2.0f) }
+    var cam67EvStep by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(0.3f) }
+
+    LaunchedEffect(grDBokehActive, isGrDOrCustom) {
+        onHardwareBokehStateChanged(isGrDOrCustom && grDBokehActive)
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -202,6 +220,80 @@ fun CameraShootingScreen(
             delay(110L)
             showShutterFlash = false
         }
+    }
+
+    if (spec.id == "vid-8") {
+        Box(modifier = Modifier.fillMaxSize()) {
+            val vid8ViewfinderSlot: @Composable (Modifier) -> Unit = { vfMod ->
+                AnalogViewfinderBox(
+                    spec = spec,
+                    controls = controls,
+                    modifier = vfMod,
+                    cornerRadiusDp = 3f,
+                    onZoomRangeChanged = { minZ, maxZ ->
+                        vid8MinZoom = minZ
+                        vid8MaxZoom = maxZ
+                    },
+                    onBridgeReady = { captureBridge = it },
+                    sampleFallback = onGenerateSampleScene
+                )
+            }
+
+            Vid8Super8ScreenBody(
+                isRecording = super8RecordingSeconds != null,
+                recordingDurationSec = super8RecordingSeconds ?: 0f,
+                selectedFps = if (controls.super8Fps == 24) 24 else 18,
+                zoomRatio = controls.zoomFactor.coerceIn(vid8MinZoom, vid8MaxZoom),
+                minZoomRatio = vid8MinZoom,
+                maxZoomRatio = vid8MaxZoom,
+                isFrontCamera = controls.isSelfieFrontCamera,
+                developingCount = developingCount,
+                onBack = onOpenLibrary,
+                onImportMedia = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onSwitchCamera = {
+                    onUpdateControls { it.copy(isSelfieFrontCamera = !it.isSelfieFrontCamera) }
+                },
+                onOpenGallery = onOpenGallery,
+                onSelectFps = { fps ->
+                    if (super8RecordingSeconds == null) {
+                        onUpdateControls { it.copy(super8Fps = fps) }
+                    }
+                },
+                onZoomChange = { nextZoom ->
+                    onUpdateControls { it.copy(zoomFactor = nextZoom.coerceIn(vid8MinZoom, vid8MaxZoom)) }
+                },
+                onToggleRecord = {
+                    if (super8RecordingSeconds == null) onStartSuper8() else onFinishSuper8()
+                },
+                viewfinder = vid8ViewfinderSlot
+            )
+
+            AnimatedVisibility(
+                visible = toastMessage != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 116.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.82f)
+                ) {
+                    Text(
+                        text = toastMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+        return
     }
 
     Column(
@@ -316,6 +408,12 @@ fun CameraShootingScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
+            val enableGrDBokeh = isGrDOrCustom &&
+                controls.portraitMode &&
+                !isBasicVideoMode &&
+                !controls.isSelfieFrontCamera
+
+            val isCamera67 = spec.id == "67"
             val viewfinderSlot: @Composable (Modifier) -> Unit = { vfMod ->
                 AnalogViewfinderBox(
                     spec = spec,
@@ -327,14 +425,46 @@ fun CameraShootingScreen(
                     isOpticalRangefinder = spec.id == "135-tc" && !controls.isLcdViewfinder,
                     enableTapToFocus = isGrDOrCustom,
                     showEvSlider = isGrDOrCustom,
-                    evValue = controls.evStep,
+                    enableHardwareEv = isGrDOrCustom || isCamera67,
+                    evValue = if (isGrDOrCustom) grDLiveEv else controls.evStep,
                     onEvChange = if (isGrDOrCustom) {
-                        { newEv -> onUpdateControls { it.copy(evStep = newEv) } }
+                        { newEv ->
+                            grDLiveEv = newEv
+                            onUpdateControls { it.copy(evStep = newEv) }
+                        }
                     } else null,
+                    onExposureRangeChanged = if (isCamera67) {
+                        { minE, maxE, stepE ->
+                            cam67MinEv = minE
+                            cam67MaxEv = maxE
+                            cam67EvStep = stepE
+                        }
+                    } else null,
+                    showScanFramePreview = isCamera67 && controls.isFrameEnabled,
                     applyLiveFilterPreview = isGrDOrCustom,
                     onWaistFinderToggle = {
                         onUpdateControls { it.copy(waistFinderOpen = !it.waistFinderOpen) }
                     },
+                    onZoomRangeChanged = when {
+                        isGrDOrCustom -> { minZ, maxZ ->
+                            grDMinZoom = minZ
+                            grDMaxZoom = maxZ
+                        }
+                        isCamera67 -> { minZ, maxZ ->
+                            cam67MinZoom = minZ
+                            cam67MaxZoom = maxZ
+                        }
+                        else -> null
+                    },
+                    enableBokehExtension = enableGrDBokeh,
+                    maxZoomCap = if (isGrDOrCustom || isCamera67) 10.0f else 4.0f,
+                    zoomOverride = if (isGrDOrCustom) grDLiveZoom.coerceIn(grDMinZoom, grDMaxZoom) else null,
+                    onBokehStateChanged = if (isGrDOrCustom) {
+                        { active ->
+                            grDBokehActive = active
+                            onHardwareBokehStateChanged(active)
+                        }
+                    } else null,
                     onBridgeReady = { captureBridge = it },
                     sampleFallback = onGenerateSampleScene
                 )
@@ -343,7 +473,18 @@ fun CameraShootingScreen(
             when {
                 spec.id == "wide-17" -> Wide17Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
                 spec.id == "120-m7" -> M7Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
-                spec.id == "67" -> Camera67Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
+                spec.id == "67" -> Camera67Body(
+                    spec = spec,
+                    controls = controls,
+                    onUpdateControls = onUpdateControls,
+                    onShutter = triggerShutter,
+                    viewfinder = viewfinderSlot,
+                    minZoomRatio = cam67MinZoom,
+                    maxZoomRatio = cam67MaxZoom,
+                    minEv = cam67MinEv,
+                    maxEv = cam67MaxEv,
+                    evStepSize = cam67EvStep
+                )
                 spec.id == "503cw" -> Hasselblad503CWBody(controls, onUpdateControls, onOpenLibrary, triggerShutter, viewfinderSlot)
                 spec.id == "happiness" -> HappinessBody(triggerShutter, viewfinderSlot)
                 spec.id == "lf" -> LargeFormatWetPlateBody(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
@@ -358,22 +499,31 @@ fun CameraShootingScreen(
                 spec.id == "1234" -> Supersampler1234Body(isProcessingShot, captureBridge, onSupersamplerBurstFrames, viewfinderSlot)
                 spec.id == "swirly-2" -> Swirly2Body(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
                 spec.id == "fr2" -> Fr2DisposableBody(triggerShutter, viewfinderSlot)
-                spec.id == "vid-8" -> Vid8Super8Body(
-                    controls = controls,
-                    recordingSeconds = super8RecordingSeconds,
-                    onUpdateControls = onUpdateControls,
-                    onToggleRecord = {
-                        if (super8RecordingSeconds == null) onStartSuper8() else onFinishSuper8()
-                    },
-                    viewfinder = viewfinderSlot
-                )
                 isGrDOrCustom -> CameraBodyGrD(
                     spec = spec,
                     controls = controls,
                     customProfile = customProfile,
                     isVideoMode = isBasicVideoMode,
                     recordingSeconds = basicVideoRecordingSeconds,
+                    evValue = grDLiveEv,
+                    zoomValue = grDLiveZoom.coerceIn(grDMinZoom, grDMaxZoom),
+                    minZoomRatio = grDMinZoom,
+                    maxZoomRatio = grDMaxZoom,
+                    isBokehActive = grDBokehActive && enableGrDBokeh,
                     onSelectVideoMode = { isBasicVideoMode = it },
+                    onEvPreviewChange = { nextEv -> grDLiveEv = nextEv },
+                    onEvCommit = { nextEv ->
+                        grDLiveEv = nextEv
+                        onUpdateControls { it.copy(evStep = nextEv) }
+                    },
+                    onZoomPreviewChange = { nextZoom ->
+                        grDLiveZoom = nextZoom.coerceIn(grDMinZoom, grDMaxZoom)
+                    },
+                    onZoomCommit = { nextZoom ->
+                        val clamped = nextZoom.coerceIn(grDMinZoom, grDMaxZoom)
+                        grDLiveZoom = clamped
+                        onUpdateControls { it.copy(zoomFactor = clamped) }
+                    },
                     onUpdateControls = onUpdateControls,
                     onShutterPhoto = triggerShutter,
                     onToggleVideoRecord = {

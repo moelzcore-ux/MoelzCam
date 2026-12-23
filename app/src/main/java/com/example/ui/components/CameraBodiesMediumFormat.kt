@@ -1015,63 +1015,326 @@ fun Camera67Body(
     controls: CameraControlState,
     onUpdateControls: ((CameraControlState) -> CameraControlState) -> Unit,
     onShutter: () -> Unit,
-    viewfinder: @Composable (Modifier) -> Unit
+    viewfinder: @Composable (Modifier) -> Unit,
+    minZoomRatio: Float = 1.0f,
+    maxZoomRatio: Float = 5.0f,
+    minEv: Float = -2.0f,
+    maxEv: Float = 2.0f,
+    evStepSize: Float = 0.3f
 ) {
+    val haptics = LocalHapticFeedback.current
+    val safeMinZoom = minZoomRatio.coerceAtLeast(0.5f)
+    val safeMaxZoom = maxZoomRatio.coerceAtLeast(safeMinZoom + 0.5f)
+    val safeMinEv = minEv.coerceIn(-2.0f, 0.0f)
+    val safeMaxEv = maxEv.coerceIn(0.0f, 2.0f)
+    val safeEvStep = evStepSize.coerceIn(0.25f, 0.5f)
+
+    val zoomPresets = remember(safeMinZoom, safeMaxZoom) {
+        buildList {
+            if (safeMinZoom < 0.9f) add(0.6f)
+            add(1.0f)
+            if (safeMaxZoom >= 1.95f) add(2.0f)
+            if (safeMaxZoom >= 2.95f) add(3.0f)
+        }
+    }
+    val activeZoomClamped = controls.zoomFactor.coerceIn(safeMinZoom, safeMaxZoom)
+    val animatedZoomReadout by animateFloatAsState(
+        targetValue = activeZoomClamped,
+        animationSpec = spring(
+            stiffness = Spring.StiffnessMediumLow,
+            dampingRatio = Spring.DampingRatioNoBouncy
+        ),
+        label = "cam67_zoom_readout"
+    )
+    val evDisplayVal = if (abs(controls.evStep) < 0.05f) 0f else controls.evStep.coerceIn(safeMinEv, safeMaxEv)
+    val evText = String.format(Locale.US, "%+.1f EV", evDisplayVal)
+    val zoomText = if (abs(animatedZoomReadout - animatedZoomReadout.toInt().toFloat()) < 0.05f) {
+        "${animatedZoomReadout.toInt()}x"
+    } else {
+        String.format(Locale.US, "%.1fx", animatedZoomReadout)
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LeatherTextureBackground(Color(0xFF181817), Modifier.fillMaxSize())
         Column(
-            modifier = Modifier.fillMaxSize().padding(18.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
+            // Top bar: Camera 67 identity + PORTRAIT / 4-IN-1 gunmetal keycaps
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("67", style = MaterialTheme.typography.headlineMedium, color = Color.White)
-                    Text("6×7 MEDIUM FORMAT", fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Color(0xFF9E9C94))
+                    Text(
+                        text = spec.name,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color(0xFFF2F0EA)
+                    )
+                    Text(
+                        text = "6×7 MEDIUM FORMAT • PORTRA 400",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.sp,
+                        color = Color(0xFF9E9C94)
+                    )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CameraPhysicalButton(
-                        label = if (controls.portraitMode) "PORTRAIT ON" else "PORTRAIT",
-                        active = controls.portraitMode,
-                        onClick = { onUpdateControls { it.copy(portraitMode = !it.portraitMode) } }
-                    )
-                    CameraPhysicalButton(
-                        label = if (controls.quadStitchMode) "4-IN-1 ON" else "4-IN-1",
-                        active = controls.quadStitchMode,
-                        onClick = { onUpdateControls { it.copy(quadStitchMode = !it.quadStitchMode) } }
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    M7KeycapButton(
+                        onClick = { onUpdateControls { it.copy(portraitMode = !it.portraitMode) } },
+                        isAmberActive = controls.portraitMode,
+                        modifier = Modifier.testTag("cam67_portrait_btn")
+                    ) {
+                        if (controls.portraitMode) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFE6B86A))
+                            )
+                            Spacer(Modifier.width(5.dp))
+                        }
+                        Text(
+                            text = if (controls.portraitMode) "PRT ON" else "PORTRAIT",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (controls.portraitMode) Color(0xFFF3D79B) else Color(0xFFD8D6D0),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    M7KeycapButton(
+                        onClick = { onUpdateControls { it.copy(quadStitchMode = !it.quadStitchMode) } },
+                        isAmberActive = controls.quadStitchMode,
+                        modifier = Modifier.testTag("cam67_quad_btn")
+                    ) {
+                        if (controls.quadStitchMode) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFE6B86A))
+                            )
+                            Spacer(Modifier.width(5.dp))
+                        }
+                        Text(
+                            text = if (controls.quadStitchMode) "4-IN-1 ON" else "4-IN-1",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (controls.quadStitchMode) Color(0xFFF3D79B) else Color(0xFFD8D6D0),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 
-            // Big circular lens housing
+            // Center 6×7 viewfinder housing (clean generous frame)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .padding(vertical = 10.dp)
+                    .clip(RoundedCornerShape(20.dp))
                     .background(Color(0xFF10100F))
-                    .border(4.dp, Color(0xFF42423E), RoundedCornerShape(24.dp))
-                    .padding(12.dp),
+                    .border(3.dp, Color(0xFF42423E), RoundedCornerShape(20.dp))
+                    .padding(10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 viewfinder(Modifier.fillMaxSize())
             }
 
-            Row(
+            // Compact tactile keycap control deck matching 120 M7 gunmetal + amber language
+            Column(
                 modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Row 1: FRAME ON/OFF + EV Stepper (- / 0.0 EV / +)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    M7KeycapButton(
+                        onClick = { onUpdateControls { it.copy(isFrameEnabled = !it.isFrameEnabled) } },
+                        isAmberActive = controls.isFrameEnabled,
+                        modifier = Modifier.testTag("cam67_frame_toggle_btn")
+                    ) {
+                        if (controls.isFrameEnabled) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFE6B86A))
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = if (controls.isFrameEnabled) "FRAME ON" else "FRAME OFF",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (controls.isFrameEnabled) Color(0xFFF3D79B) else Color(0xFFD8D6D0),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    // EV Stepper: [ - ]  [ +0.0 EV ]  [ + ]
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        M7KeycapButton(
+                            onClick = {
+                                val next = ((evDisplayVal - safeEvStep) * 10f).toInt() / 10f
+                                val clamped = next.coerceIn(safeMinEv, safeMaxEv)
+                                onUpdateControls { it.copy(evStep = if (abs(clamped) < 0.05f) 0f else clamped) }
+                            },
+                            modifier = Modifier.testTag("cam67_ev_minus_btn")
+                        ) {
+                            Text(
+                                text = "−",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFECEAE4),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF1A1A1C))
+                                .border(
+                                    1.dp,
+                                    if (evDisplayVal != 0f) Color(0xFFB89254) else Color(0xFF3E3E42),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onUpdateControls { it.copy(evStep = 0f) }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 9.dp)
+                                .testTag("cam67_ev_reset_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = evText,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (evDisplayVal != 0f) Color(0xFFF3D79B) else Color(0xFFD8D6D0),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        M7KeycapButton(
+                            onClick = {
+                                val next = ((evDisplayVal + safeEvStep) * 10f).toInt() / 10f
+                                val clamped = next.coerceIn(safeMinEv, safeMaxEv)
+                                onUpdateControls { it.copy(evStep = if (abs(clamped) < 0.05f) 0f else clamped) }
+                            },
+                            modifier = Modifier.testTag("cam67_ev_plus_btn")
+                        ) {
+                            Text(
+                                text = "+",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFECEAE4),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                // Row 2: Zoom Presets (0.6x if supported, 1x, 2x, 3x adapted to hardware zoom range)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "LENS",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.sp,
+                        color = Color(0xFF9E9C94),
+                        modifier = Modifier.padding(end = 2.dp)
+                    )
+                    zoomPresets.forEach { preset ->
+                        val isActive = abs(activeZoomClamped - preset) < 0.14f
+                        val label = if (preset < 1f) {
+                            String.format(Locale.US, "%.1fx", preset)
+                        } else {
+                            "${preset.toInt()}x"
+                        }
+                        M7KeycapButton(
+                            onClick = {
+                                val target = preset.coerceIn(safeMinZoom, safeMaxZoom)
+                                onUpdateControls { it.copy(zoomFactor = target) }
+                            },
+                            isAmberActive = isActive,
+                            modifier = Modifier.testTag("cam67_zoom_preset_$label")
+                        ) {
+                            if (isActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFE6B86A))
+                                )
+                                Spacer(Modifier.width(5.dp))
+                            }
+                            Text(
+                                text = label,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isActive) Color(0xFFF3D79B) else Color(0xFFD8D6D0),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom shutter row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (controls.quadStitchMode) "4 EXPOSURES → 1 FRAME" else "SINGLE 6×7 FRAME",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.sp,
-                    color = Color(0xFFA8A69E)
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (controls.quadStitchMode) "4 EXPOSURES → 1 FRAME" else "SINGLE 6×7 FRAME",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        color = Color(0xFFA8A69E)
+                    )
+                    Text(
+                        text = "$zoomText • ${if (controls.isFrameEnabled) "SCAN FRAME" else "FULL BLEED"}",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.sp,
+                        color = Color(0xFF8C8A82)
+                    )
+                }
                 RedCameraShutterButton(onClick = onShutter)
             }
         }

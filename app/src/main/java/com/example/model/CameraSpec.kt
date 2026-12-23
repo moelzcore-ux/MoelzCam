@@ -71,6 +71,7 @@ enum class AspectRatioOption(val label: String, val ratio: Float) {
     RATIO_7_6("7:6", 7f / 6f),
     RATIO_3_4("3:4", 3f / 4f),
     RATIO_4_3("4:3", 4f / 3f),
+    RATIO_4_5("4:5", 4f / 5f),
     RATIO_16_9("16:9", 16f / 9f),
     RATIO_PANO("PANO", 2.8f),
     RATIO_INSTANT("INSTANT", 0.82f),

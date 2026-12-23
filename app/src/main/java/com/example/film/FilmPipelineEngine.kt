@@ -7,15 +7,18 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
 import android.graphics.Typeface
 import com.example.model.AspectRatioOption
 import com.example.model.CameraControlState
 import com.example.model.CameraSpec
 import com.example.model.ColorFlashGel
 import com.example.model.FilmPresetId
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.random.Random
 
 object FilmPipelineEngine {
@@ -30,7 +33,9 @@ object FilmPipelineEngine {
         controls: CameraControlState,
         seed: Long = System.currentTimeMillis(),
         maxDimension: Int = 1280,
-        frameIndex: Int? = null
+        frameIndex: Int? = null,
+        skipSoftwarePortraitBlur: Boolean = false,
+        applyScanBorder: Boolean = true
     ): Bitmap {
         val profile = FilmRollCatalog.resolveProfile(spec, controls.filmRollId)
         val ratioOption = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }
@@ -57,7 +62,8 @@ object FilmPipelineEngine {
                 FilmEffects.applyCircularFisheye(cropped, circleOnly = false)
             spec.supportsSwirlyLightbox -> FilmEffects.applySwirlyBokeh(cropped, aperture = 1.5f)
             controls.swirlyBokehEnabled -> FilmEffects.applySwirlyBokeh(cropped, aperture = 1.8f)
-            controls.portraitMode -> FilmEffects.applyRadialSoftness(cropped, amount = 0.72f, sharpCenterRadius = 0.34f)
+            controls.portraitMode && !skipSoftwarePortraitBlur ->
+                FilmEffects.applyRadialSoftness(cropped, amount = 0.72f, sharpCenterRadius = 0.34f)
             spec.id == "135-m6" && controls.is52mmLens ->
                 FilmEffects.applyRadialSoftness(cropped, amount = 0.45f, sharpCenterRadius = 0.38f)
             profile.insAPolaroidScan ->
@@ -103,15 +109,139 @@ object FilmPipelineEngine {
             seed = seed
         )
 
-        return if (spec.id == "120-m7") {
-            applyMediumFormat120Border(
+        return when {
+            !applyScanBorder -> stamped
+            spec.id == "120-m7" -> applyMediumFormat120Border(
                 bitmap = stamped,
                 frameIndex = frameIndex ?: controls.filmAdvanceCount,
                 seed = seed
             )
-        } else {
-            stamped
+            spec.id == "67" -> if (controls.isFrameEnabled) {
+                applyMediumFormat67ScanBorder(
+                    bitmap = stamped,
+                    seed = seed
+                )
+            } else {
+                stamped
+            }
+            else -> stamped
         }
+    }
+
+    /**
+     * Wraps Camera "67" frames in a clean flat 6x7 medium format scan border:
+     * - Very thin matte charcoal-black inner rebate (~1.5% image width) with subtly organic edges
+     * - Very thin clean paper-white outer margin (~2.0% image width)
+     * Distinct from 120 M7's wide Kodak-stamped negative rebate.
+     */
+    fun applyMediumFormat67ScanBorder(
+        bitmap: Bitmap,
+        seed: Long
+    ): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val innerBorder = (w * Portra67Tone.INNER_BORDER_RATIO).roundToInt().coerceAtLeast(6)
+        val outerMargin = (w * Portra67Tone.OUTER_MARGIN_RATIO).roundToInt().coerceAtLeast(8)
+        val totalPad = innerBorder + outerMargin
+
+        val totalW = w + totalPad * 2
+        val totalH = h + totalPad * 2
+        val out = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+
+        // Clean paper-white scanner outer margin (#FAF9F7)
+        canvas.drawColor(Color.rgb(250, 249, 247))
+
+        val rng = Random(seed xor 0x67F00BL)
+        val phaseA = rng.nextFloat() * (2f * PI.toFloat())
+        val phaseB = rng.nextFloat() * (2f * PI.toFloat())
+        val wobbleAmp = (innerBorder * 0.14f).coerceIn(0.6f, 2.2f)
+        val outerGateWobble = (outerMargin * 0.06f).coerceIn(0.4f, 1.4f)
+
+        fun buildOrganicRectPath(rect: RectF, amp: Float, steps: Int, cornerPad: Float): Path {
+            val path = Path()
+            val cw = rect.width()
+            val ch = rect.height()
+            // Top edge left -> right
+            path.moveTo(rect.left + cornerPad, rect.top)
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                val x = rect.left + cornerPad + (cw - cornerPad * 2f) * t
+                val wave = sin(t * PI.toFloat() * 3f + phaseA) * amp * 0.45f
+                val jitter = (rng.nextFloat() - 0.5f) * amp * 0.65f
+                path.lineTo(x, rect.top + wave + jitter)
+            }
+            path.quadTo(rect.right, rect.top, rect.right, rect.top + cornerPad)
+            // Right edge top -> bottom
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                val y = rect.top + cornerPad + (ch - cornerPad * 2f) * t
+                val wave = sin(t * PI.toFloat() * 2.5f + phaseB) * amp * 0.45f
+                val jitter = (rng.nextFloat() - 0.5f) * amp * 0.65f
+                path.lineTo(rect.right + wave + jitter, y)
+            }
+            path.quadTo(rect.right, rect.bottom, rect.right - cornerPad, rect.bottom)
+            // Bottom edge right -> left
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                val x = rect.right - cornerPad - (cw - cornerPad * 2f) * t
+                val wave = sin(t * PI.toFloat() * 3.5f + phaseB) * amp * 0.45f
+                val jitter = (rng.nextFloat() - 0.5f) * amp * 0.65f
+                path.lineTo(x, rect.bottom + wave + jitter)
+            }
+            path.quadTo(rect.left, rect.bottom, rect.left, rect.bottom - cornerPad)
+            // Left edge bottom -> top
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                val y = rect.bottom - cornerPad - (ch - cornerPad * 2f) * t
+                val wave = sin(t * PI.toFloat() * 2.8f + phaseA) * amp * 0.45f
+                val jitter = (rng.nextFloat() - 0.5f) * amp * 0.65f
+                path.lineTo(rect.left + wave + jitter, y)
+            }
+            path.quadTo(rect.left, rect.top, rect.left + cornerPad, rect.top)
+            path.close()
+            return path
+        }
+
+        // Thin matte charcoal-black film rebate (#151514) with subtle organic outer edge
+        val matteBlackRect = RectF(
+            outerMargin.toFloat(),
+            outerMargin.toFloat(),
+            (outerMargin + innerBorder * 2 + w).toFloat(),
+            (outerMargin + innerBorder * 2 + h).toFloat()
+        )
+        val matteBlackPath = buildOrganicRectPath(
+            rect = matteBlackRect,
+            amp = outerGateWobble,
+            steps = 28,
+            cornerPad = (innerBorder * 0.25f).coerceAtLeast(1.5f)
+        )
+        val rebatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(21, 21, 20)
+            style = Paint.Style.FILL
+        }
+        canvas.drawPath(matteBlackPath, rebatePaint)
+
+        // Photo window clipped to softly organic gate edges
+        val photoRect = RectF(
+            totalPad.toFloat(),
+            totalPad.toFloat(),
+            (totalPad + w).toFloat(),
+            (totalPad + h).toFloat()
+        )
+        val photoPath = buildOrganicRectPath(
+            rect = photoRect,
+            amp = wobbleAmp,
+            steps = 32,
+            cornerPad = (w * 0.0035f).coerceIn(1.5f, 4.5f)
+        )
+        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.save()
+        canvas.clipPath(photoPath)
+        canvas.drawBitmap(bitmap, totalPad.toFloat(), totalPad.toFloat(), imgPaint)
+        canvas.restore()
+
+        return out
     }
 
     /**
@@ -294,8 +424,16 @@ object FilmPipelineEngine {
      */
     fun stitchQuad67(frames: List<Bitmap>, controls: CameraControlState): Bitmap {
         val spec = com.example.model.CameraCatalog.byId("67")
+        val baseSeed = System.nanoTime()
         val processed = frames.take(4).mapIndexed { i, bmp ->
-            processSingleFrame(bmp, spec, controls, seed = System.nanoTime() + i * 47L, maxDimension = 720)
+            processSingleFrame(
+                bmp,
+                spec,
+                controls,
+                seed = baseSeed + i * 47L,
+                maxDimension = 720,
+                applyScanBorder = false
+            )
         }
         val cellW = processed.minOf { it.width }
         val cellH = processed.minOf { it.height }
@@ -308,7 +446,7 @@ object FilmPipelineEngine {
             Bitmap.Config.ARGB_8888
         )
         val canvas = Canvas(out)
-        canvas.drawColor(Color.rgb(14, 14, 14))
+        canvas.drawColor(Color.rgb(21, 21, 20))
         processed.forEachIndexed { idx, frame ->
             val col = idx % 2
             val row = idx / 2
@@ -320,7 +458,11 @@ object FilmPipelineEngine {
                 null
             )
         }
-        return out
+        return if (controls.isFrameEnabled) {
+            applyMediumFormat67ScanBorder(out, baseSeed)
+        } else {
+            out
+        }
     }
 
     /**

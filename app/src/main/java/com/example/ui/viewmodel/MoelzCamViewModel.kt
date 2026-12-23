@@ -157,6 +157,13 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     private val renderSemaphore = Semaphore(3)
     private val exportSemaphore = Semaphore(3)
 
+    @Volatile
+    private var hardwareBokehActive: Boolean = false
+
+    fun updateHardwareBokehActive(active: Boolean) {
+        hardwareBokehActive = active
+    }
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             val staleDeveloping = photoDao.observeAll().first().filter { it.isDeveloping }
@@ -303,7 +310,14 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                 val rawSourceForLightbox = if (spec.supportsSwirlyLightbox) {
                     FilmPipelineEngine.cropToAspectAndScale(rawBitmap, 1.5f, 1100)
                 } else null
-                val processed = FilmPipelineEngine.processSingleFrame(rawBitmap, spec, controls)
+                val skipSoftwareBlur = hardwareBokehActive &&
+                    (spec.id == "gr-d" || CustomCameraProfile.isCustomCameraId(spec.id))
+                val processed = FilmPipelineEngine.processSingleFrame(
+                    rawBitmap,
+                    spec,
+                    controls,
+                    skipSoftwarePortraitBlur = skipSoftwareBlur
+                )
                 saveProcessedPhoto(spec, controls, processed, rawSource = rawSourceForLightbox)
             }
         }

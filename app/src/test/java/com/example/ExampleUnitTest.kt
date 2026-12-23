@@ -166,11 +166,13 @@ class ExampleUnitTest {
             listOf(
                 AspectRatioOption.RATIO_3_2,
                 AspectRatioOption.RATIO_4_3,
+                AspectRatioOption.RATIO_4_5,
                 AspectRatioOption.RATIO_1_1,
                 AspectRatioOption.RATIO_16_9
             ),
             grD.ratios
         )
+        assertEquals(4f / 5f, AspectRatioOption.RATIO_4_5.ratio, 0.0001f)
 
         val grRolls = com.example.film.FilmRollCatalog.rollsForCamera("gr-d")
         assertEquals(2, grRolls.size)
@@ -217,6 +219,7 @@ class ExampleUnitTest {
         assertEquals(1280 to 720, com.example.film.StandardMp4Encoder.resolveOutputSize(AspectRatioOption.RATIO_16_9))
         assertEquals(1088 to 720, com.example.film.StandardMp4Encoder.resolveOutputSize(AspectRatioOption.RATIO_3_2))
         assertEquals(960 to 720, com.example.film.StandardMp4Encoder.resolveOutputSize(AspectRatioOption.RATIO_4_3))
+        assertEquals(768 to 960, com.example.film.StandardMp4Encoder.resolveOutputSize(AspectRatioOption.RATIO_4_5))
         assertEquals(720 to 720, com.example.film.StandardMp4Encoder.resolveOutputSize(AspectRatioOption.RATIO_1_1))
         val (origin, pts0) = com.example.film.StandardMp4Encoder.normalizeMuxerPtsUs(100_000L, -1L, -1L)
         assertEquals(0L, pts0)
@@ -248,15 +251,89 @@ class ExampleUnitTest {
         val pos = FilmStockProfiles.grDPositive()
         assertTrue(pos.grPositiveFilm)
         assertFalse(pos.isMonochrome)
-        assertTrue(com.example.film.GrDPositiveTone.BLACK_LIFT in 0.07f..0.10f)
+        assertEquals(0, pos.dustCount)
+        assertEquals(0, pos.scratchCount)
+        assertTrue(com.example.film.GrDPositiveTone.BLACK_LIFT in 0.07f..0.095f)
         assertTrue(com.example.film.GrDPositiveTone.CONTRAST in 0.78f..0.85f)
+        assertEquals(0.93f, com.example.film.GrDPositiveTone.GAMMA_MIDTONE_LIFT, 0.0001f)
+        assertEquals(0.70f, com.example.film.GrDPositiveTone.SHOULDER_START, 0.0001f)
+        assertTrue(com.example.film.GrDPositiveTone.WHITE_POINT in 0.94f..0.96f)
         assertTrue(com.example.film.GrDPositiveTone.GLOBAL_SATURATION in 0.84f..0.88f)
+        assertEquals(0.94f, com.example.film.GrDPositiveTone.GREEN_RED_MUL, 0.0001f)
+        assertEquals(0.14f, com.example.film.GrDPositiveTone.GREEN_BLUE_ADD_FACTOR, 0.0001f)
         assertTrue(com.example.film.GrDPositiveTone.GREEN_HUE_SHIFT_DEG in 8f..12f)
         assertTrue(com.example.film.GrDPositiveTone.GREEN_SAT_REDUCTION in 0.20f..0.28f)
         assertTrue(com.example.film.GrDPositiveTone.YELLOW_SAT_REDUCTION in 0.20f..0.28f)
-        assertTrue(com.example.film.GrDPositiveTone.BLUR_RADIUS_PX in 0.6f..1.0f)
-        assertTrue(com.example.film.GrDPositiveTone.HIGHLIGHT_DIFFUSION_BLEND in 0.08f..0.12f)
+        assertEquals(0.03f, com.example.film.GrDPositiveTone.GREEN_LUMA_BOOST, 0.0001f)
+        assertEquals(0.18f, com.example.film.GrDPositiveTone.SKY_SAT_REDUCTION, 0.0001f)
+        assertTrue(com.example.film.GrDPositiveTone.BLUR_RADIUS_PX in 0.8f..1.1f)
+        assertEquals(0.45f, com.example.film.GrDPositiveTone.BLUR_MIX, 0.0001f)
+        assertEquals(0.68f, com.example.film.GrDPositiveTone.BLOOM_THRESHOLD, 0.0001f)
+        assertTrue(com.example.film.GrDPositiveTone.HIGHLIGHT_DIFFUSION_BLEND in 0.10f..0.14f)
+        assertTrue(com.example.film.GrDPositiveTone.GRAIN_AMOUNT in 0.035f..0.05f)
         assertTrue(com.example.film.GrDPositiveTone.AGSL_SHADER.contains("half4 main"))
         assertFalse(com.example.film.GrDPositiveTone.AGSL_SHADER.contains("pow("))
+
+        val hcbw = FilmStockProfiles.grDHighContrastBw()
+        assertTrue(hcbw.isMonochrome)
+        assertTrue(hcbw.grHighContrastBw)
+        assertFalse(hcbw.grPositiveFilm)
+        assertEquals(0f, hcbw.shadowLift, 0.0001f)
+        assertTrue(hcbw.contrast > 1.4f)
+    }
+
+    @Test
+    fun camera67Portra400DaylightCalibrationMatchesSpecs() {
+        val profile = FilmStockProfiles.get(FilmPresetId.MEDIUM_FORMAT_CLEAN)
+        assertTrue(profile.portra400PastelDaylight)
+        assertFalse(profile.isMonochrome)
+        assertEquals(SpecialEdgeStyle.PORTRA_67_SCAN_BORDER, profile.specialEdge)
+        assertEquals(0, profile.dustCount)
+        assertEquals(0, profile.scratchCount)
+        assertEquals(0f, profile.lightLeakChance, 0.0001f)
+        assertEquals(0f, profile.halationBloom, 0.0001f)
+
+        assertTrue(com.example.film.Portra67Tone.CONTRAST in 0.88f..0.92f)
+        assertTrue(com.example.film.Portra67Tone.BLACK_LIFT in 0.045f..0.06f)
+        assertEquals(0.96f, com.example.film.Portra67Tone.GAMMA_MIDTONE_LIFT, 0.0001f)
+        assertEquals(0.72f, com.example.film.Portra67Tone.SHOULDER_START, 0.0001f)
+        assertTrue(com.example.film.Portra67Tone.WHITE_POINT in 0.96f..0.98f)
+        assertTrue(com.example.film.Portra67Tone.RED_ORANGE_SAT_BOOST in 0.08f..0.12f)
+        assertTrue(com.example.film.Portra67Tone.SKY_SAT_REDUCTION in 0.16f..0.22f)
+        assertEquals(0.18f, com.example.film.Portra67Tone.GREEN_SAT_REDUCTION, 0.0001f)
+        assertTrue(com.example.film.Portra67Tone.GRAIN_AMOUNT in 0.028f..0.04f)
+        assertTrue(com.example.film.Portra67Tone.VIGNETTE_STRENGTH in 0.06f..0.10f)
+        assertTrue(com.example.film.Portra67Tone.INNER_BORDER_RATIO in 0.012f..0.018f)
+        assertEquals(0.020f, com.example.film.Portra67Tone.OUTER_MARGIN_RATIO, 0.0001f)
+        assertTrue(com.example.film.Portra67Tone.AGSL_SHADER.contains("half4 main"))
+        assertFalse(com.example.film.Portra67Tone.AGSL_SHADER.contains("pow("))
+        assertTrue(com.example.model.CameraControlState("67").isFrameEnabled)
+    }
+
+    @Test
+    fun camera120M7Vision3500TCalibrationMatchesSpecs() {
+        val profile = FilmStockProfiles.get(FilmPresetId.MEDIUM_FORMAT_SOFT)
+        assertTrue(profile.cinemaVision500T)
+        assertFalse(profile.isMonochrome)
+        assertEquals(0, profile.dustCount)
+        assertEquals(0, profile.scratchCount)
+        assertEquals(0f, profile.lightLeakChance, 0.0001f)
+        assertTrue(profile.shadowTintStrength > 0.3f)
+        assertTrue(profile.halationBloom in 0.24f..0.30f)
+
+        assertTrue(com.example.film.Vision500TTone.BLUR_RADIUS_PX in 1.8f..2.4f)
+        assertTrue(com.example.film.Vision500TTone.BLUR_MIX in 0.60f..0.70f)
+        assertEquals(0.55f, com.example.film.Vision500TTone.HALATION_THRESHOLD_LOW, 0.0001f)
+        assertEquals(0.90f, com.example.film.Vision500TTone.HALATION_THRESHOLD_HIGH, 0.0001f)
+        assertTrue(com.example.film.Vision500TTone.HALATION_INTENSITY in 0.24f..0.30f)
+        assertEquals(0.08f, com.example.film.Vision500TTone.SHADOW_FALLOFF_LOW, 0.0001f)
+        assertEquals(0.58f, com.example.film.Vision500TTone.SHADOW_FALLOFF_HIGH, 0.0001f)
+        assertEquals(-0.045f, com.example.film.Vision500TTone.SHADOW_RED_SHIFT, 0.0001f)
+        assertEquals(0.032f, com.example.film.Vision500TTone.SHADOW_GREEN_SHIFT, 0.0001f)
+        assertEquals(0.058f, com.example.film.Vision500TTone.SHADOW_BLUE_SHIFT, 0.0001f)
+        assertTrue(com.example.film.Vision500TTone.BLACK_LIFT in 0.045f..0.06f)
+        assertTrue(com.example.film.Vision500TTone.GRAIN_AMOUNT in 0.06f..0.08f)
+        assertTrue(com.example.film.Vision500TTone.AGSL_SHADER.contains("half4 main"))
+        assertFalse(com.example.film.Vision500TTone.AGSL_SHADER.contains("pow("))
     }
 }

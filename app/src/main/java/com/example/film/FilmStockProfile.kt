@@ -20,7 +20,8 @@ enum class SpecialEdgeStyle {
     FR2_YELLOW_FRAME,
     INSTANT_POLAROID_FRAME,
     SUPER8_SPROCKET,
-    THIN_SCAN_BORDER
+    THIN_SCAN_BORDER,
+    PORTRA_67_SCAN_BORDER
 }
 
 data class FilmStockProfile(
@@ -85,53 +86,57 @@ object FilmStockProfiles {
             vignetteStrength = 0.55f
         )
 
-        // 120 M7 — Kodak Vision3 500T (5219) 120 Medium Format Cinema Negative
+        // 120 M7 — Dreamy Kodak Vision3 500T (5219) 3200K Tungsten 120 Medium Format Cinema Negative
         FilmPresetId.MEDIUM_FORMAT_SOFT -> FilmStockProfile(
             presetId = id,
-            contrast = 1.18f,
-            saturation = 1.13f,
-            shadowLift = 0.025f,
-            highlightRolloff = 0.17f,
+            contrast = Vision500TTone.CONTRAST,
+            saturation = 1.08f,
+            shadowLift = Vision500TTone.BLACK_LIFT,
+            highlightRolloff = 0.18f,
             warmth = -0.03f,
-            tintMagentaGreen = -0.05f,
-            shadowTintColor = rgbInt(9, 48, 64),
+            tintMagentaGreen = -0.04f,
+            shadowTintColor = rgbInt(8, 52, 68),
             shadowTintStrength = 0.42f,
-            highlightTintColor = rgbInt(255, 222, 168),
-            highlightTintStrength = 0.26f,
-            redBoost = 1.10f,
-            yellowBoost = 1.07f,
-            grainAmount = 0.14f,
-            dustCount = 4,
-            scratchCount = 1,
-            lightLeakChance = 0.05f,
-            vignetteShape = VignetteShape.SOFT_ROUND,
-            vignetteStrength = 0.28f,
-            cinemaVision500T = true,
-            halationBloom = 0.44f
-        )
-
-        // 67 (Classic 6x7 Medium Format) — Kodak Portra 400 pastel daylight calibration
-        FilmPresetId.MEDIUM_FORMAT_CLEAN -> FilmStockProfile(
-            presetId = id,
-            contrast = 0.94f,
-            saturation = 0.86f,
-            shadowLift = 0.048f,
-            highlightRolloff = 0.24f,
-            warmth = 0.04f,
-            tintMagentaGreen = -0.02f,
-            shadowTintColor = rgbInt(32, 31, 30),
-            shadowTintStrength = 0.10f,
-            highlightTintColor = rgbInt(255, 232, 214),
-            highlightTintStrength = 0.14f,
-            redBoost = 1.03f,
-            yellowBoost = 1.02f,
-            grainAmount = 0.075f,
+            highlightTintColor = rgbInt(255, 218, 166),
+            highlightTintStrength = 0.24f,
+            redBoost = 1.08f,
+            yellowBoost = 1.05f,
+            grainAmount = Vision500TTone.GRAIN_AMOUNT,
             grainCoarse = false,
-            dustCount = 1,
+            dustCount = 0,
             scratchCount = 0,
             lightLeakChance = 0.0f,
             vignetteShape = VignetteShape.SOFT_ROUND,
-            vignetteStrength = 0.10f,
+            vignetteStrength = Vision500TTone.VIGNETTE_STRENGTH,
+            softFocusAmount = 0f,
+            cinemaVision500T = true,
+            halationBloom = Vision500TTone.HALATION_INTENSITY
+        )
+
+        // 67 (Classic 6x7 Medium Format) — Medium Format Portra 400 Daylight calibration
+        FilmPresetId.MEDIUM_FORMAT_CLEAN -> FilmStockProfile(
+            presetId = id,
+            contrast = Portra67Tone.CONTRAST,
+            saturation = 0.96f,
+            shadowLift = Portra67Tone.BLACK_LIFT,
+            highlightRolloff = Portra67Tone.HIGHLIGHT_ROLLOFF,
+            warmth = 0.03f,
+            tintMagentaGreen = -0.01f,
+            shadowTintColor = rgbInt(13, 13, 12),
+            shadowTintStrength = 0.04f,
+            highlightTintColor = rgbInt(249, 247, 243),
+            highlightTintStrength = 0.08f,
+            redBoost = 1.0f + Portra67Tone.RED_ORANGE_SAT_BOOST * 0.4f,
+            yellowBoost = 1.0f,
+            grainAmount = Portra67Tone.GRAIN_AMOUNT,
+            grainCoarse = false,
+            dustCount = 0,
+            scratchCount = 0,
+            lightLeakChance = 0.0f,
+            halationBloom = 0.0f,
+            vignetteShape = VignetteShape.SOFT_ROUND,
+            vignetteStrength = Portra67Tone.VIGNETTE_STRENGTH,
+            specialEdge = SpecialEdgeStyle.PORTRA_67_SCAN_BORDER,
             portra400PastelDaylight = true
         )
 
@@ -406,8 +411,9 @@ object FilmStockProfiles {
 
     /**
      * Ricoh GR Positive Film (POS) — Soft Airy Pastel Green:
-     * lifted matte blacks (0.085), gentle S-curve (-0.20 contrast), muted sage greens (+10 deg hue),
-     * airy cyan sky, calm global saturation (-14%), and optical softness with subtle highlight diffusion.
+     * lifted matte blacks (0.08), soft-knee highlight roll-off (>0.70 -> ~0.95), gamma 0.93 lift,
+     * gentle global contrast (0.84), calm saturation (0.86), emerald-sage greens, muted cyan sky,
+     * 0.95px 9-tap optical softness (45% blend), highlight bloom (>0.68 @ 0.12), and fine mono grain.
      */
     fun grDPositive(): FilmStockProfile = FilmStockProfile(
         presetId = FilmPresetId.GR_D_POS,
@@ -416,17 +422,17 @@ object FilmStockProfiles {
         saturation = GrDPositiveTone.GLOBAL_SATURATION,
         shadowLift = GrDPositiveTone.BLACK_LIFT,
         highlightRolloff = GrDPositiveTone.HIGHLIGHT_ROLLOFF,
-        warmth = 0.01f,
-        tintMagentaGreen = -0.02f,
-        shadowTintColor = rgbInt(22, 23, 24),
-        shadowTintStrength = 0.04f,
-        highlightTintColor = rgbInt(250, 246, 236),
-        highlightTintStrength = 0.08f,
+        warmth = -0.01f,
+        tintMagentaGreen = 0.0f,
+        shadowTintColor = rgbInt(20, 21, 22),
+        shadowTintStrength = 0.02f,
+        highlightTintColor = rgbInt(244, 242, 239),
+        highlightTintStrength = 0.06f,
         redBoost = 1.0f,
         yellowBoost = 1.0f,
         grainAmount = GrDPositiveTone.GRAIN_AMOUNT,
         grainCoarse = false,
-        dustCount = 1,
+        dustCount = 0,
         scratchCount = 0,
         lightLeakChance = 0f,
         vignetteShape = VignetteShape.SOFT_ROUND,

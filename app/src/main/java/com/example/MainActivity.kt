@@ -156,7 +156,8 @@ fun MoelzCamApp(viewModel: MoelzCamViewModel = viewModel()) {
                         launchSingleTop = true
                     }
                 },
-                onClearToast = viewModel::clearToast
+                onClearToast = viewModel::clearToast,
+                onHardwareBokehStateChanged = viewModel::updateHardwareBokehActive
             )
         }
 
