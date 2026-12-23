@@ -99,9 +99,14 @@ class SettingsRepository(private val context: Context) {
 
     private fun decode(cameraId: String, raw: String?): CameraControlState {
         val defaultRoll = if (cameraId == "gr-d") "pos" else "xpro_slide"
-        if (raw.isNullOrBlank()) return CameraControlState(cameraId = cameraId, filmRollId = defaultRoll)
+        val defaultRatio = if (cameraId == "gr-d") 2 else 0
+        if (raw.isNullOrBlank()) {
+            return CameraControlState(cameraId = cameraId, selectedRatioIndex = defaultRatio, filmRollId = defaultRoll)
+        }
         val p = raw.split("|")
-        if (p.size < 18) return CameraControlState(cameraId = cameraId, filmRollId = defaultRoll)
+        if (p.size < 18) {
+            return CameraControlState(cameraId = cameraId, selectedRatioIndex = defaultRatio, filmRollId = defaultRoll)
+        }
         return runCatching {
             CameraControlState(
                 cameraId = cameraId,

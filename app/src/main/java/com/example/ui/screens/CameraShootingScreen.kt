@@ -296,6 +296,120 @@ fun CameraShootingScreen(
         return
     }
 
+    if (isGrDOrCustom) {
+        val enableGrDBokeh = controls.portraitMode &&
+            !isBasicVideoMode &&
+            !controls.isSelfieFrontCamera
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            val grDViewfinderSlot: @Composable (Modifier) -> Unit = { vfMod ->
+                AnalogViewfinderBox(
+                    spec = spec,
+                    controls = controls,
+                    modifier = vfMod,
+                    enableTapToFocus = true,
+                    showEvSlider = true,
+                    enableHardwareEv = true,
+                    evValue = grDLiveEv,
+                    onEvChange = { newEv ->
+                        grDLiveEv = newEv
+                        onUpdateControls { it.copy(evStep = newEv) }
+                    },
+                    applyLiveFilterPreview = true,
+                    onZoomRangeChanged = { minZ, maxZ ->
+                        grDMinZoom = minZ
+                        grDMaxZoom = maxZ
+                    },
+                    enableBokehExtension = enableGrDBokeh,
+                    maxZoomCap = 10.0f,
+                    zoomOverride = grDLiveZoom.coerceIn(grDMinZoom, grDMaxZoom),
+                    onBokehStateChanged = { active ->
+                        grDBokehActive = active
+                        onHardwareBokehStateChanged(active)
+                    },
+                    onBridgeReady = { captureBridge = it },
+                    sampleFallback = onGenerateSampleScene
+                )
+            }
+
+            CameraBodyGrD(
+                spec = spec,
+                controls = controls,
+                customProfile = customProfile,
+                isVideoMode = isBasicVideoMode,
+                recordingSeconds = basicVideoRecordingSeconds,
+                evValue = grDLiveEv,
+                zoomValue = grDLiveZoom.coerceIn(grDMinZoom, grDMaxZoom),
+                minZoomRatio = grDMinZoom,
+                maxZoomRatio = grDMaxZoom,
+                isBokehActive = grDBokehActive && enableGrDBokeh,
+                developingCount = developingCount,
+                onBack = onOpenLibrary,
+                onImportMedia = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onSwitchCamera = {
+                    onUpdateControls { it.copy(isSelfieFrontCamera = !it.isSelfieFrontCamera) }
+                },
+                onOpenGallery = onOpenGallery,
+                showTopBar = true,
+                onSelectVideoMode = { isBasicVideoMode = it },
+                onEvPreviewChange = { nextEv -> grDLiveEv = nextEv },
+                onEvCommit = { nextEv ->
+                    grDLiveEv = nextEv
+                    onUpdateControls { it.copy(evStep = nextEv) }
+                },
+                onZoomPreviewChange = { nextZoom ->
+                    grDLiveZoom = nextZoom.coerceIn(grDMinZoom, grDMaxZoom)
+                },
+                onZoomCommit = { nextZoom ->
+                    val clamped = nextZoom.coerceIn(grDMinZoom, grDMaxZoom)
+                    grDLiveZoom = clamped
+                    onUpdateControls { it.copy(zoomFactor = clamped) }
+                },
+                onUpdateControls = onUpdateControls,
+                onShutterPhoto = triggerShutter,
+                onToggleVideoRecord = {
+                    if (basicVideoRecordingSeconds == null) onStartBasicVideo() else onFinishBasicVideo()
+                },
+                viewfinder = grDViewfinderSlot
+            )
+
+            AnimatedVisibility(
+                visible = toastMessage != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 116.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.82f)
+                ) {
+                    Text(
+                        text = toastMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showShutterFlash,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.55f)))
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -499,38 +613,6 @@ fun CameraShootingScreen(
                 spec.id == "1234" -> Supersampler1234Body(isProcessingShot, captureBridge, onSupersamplerBurstFrames, viewfinderSlot)
                 spec.id == "swirly-2" -> Swirly2Body(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
                 spec.id == "fr2" -> Fr2DisposableBody(triggerShutter, viewfinderSlot)
-                isGrDOrCustom -> CameraBodyGrD(
-                    spec = spec,
-                    controls = controls,
-                    customProfile = customProfile,
-                    isVideoMode = isBasicVideoMode,
-                    recordingSeconds = basicVideoRecordingSeconds,
-                    evValue = grDLiveEv,
-                    zoomValue = grDLiveZoom.coerceIn(grDMinZoom, grDMaxZoom),
-                    minZoomRatio = grDMinZoom,
-                    maxZoomRatio = grDMaxZoom,
-                    isBokehActive = grDBokehActive && enableGrDBokeh,
-                    onSelectVideoMode = { isBasicVideoMode = it },
-                    onEvPreviewChange = { nextEv -> grDLiveEv = nextEv },
-                    onEvCommit = { nextEv ->
-                        grDLiveEv = nextEv
-                        onUpdateControls { it.copy(evStep = nextEv) }
-                    },
-                    onZoomPreviewChange = { nextZoom ->
-                        grDLiveZoom = nextZoom.coerceIn(grDMinZoom, grDMaxZoom)
-                    },
-                    onZoomCommit = { nextZoom ->
-                        val clamped = nextZoom.coerceIn(grDMinZoom, grDMaxZoom)
-                        grDLiveZoom = clamped
-                        onUpdateControls { it.copy(zoomFactor = clamped) }
-                    },
-                    onUpdateControls = onUpdateControls,
-                    onShutterPhoto = triggerShutter,
-                    onToggleVideoRecord = {
-                        if (basicVideoRecordingSeconds == null) onStartBasicVideo() else onFinishBasicVideo()
-                    },
-                    viewfinder = viewfinderSlot
-                )
                 else -> Wide17Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
             }
 

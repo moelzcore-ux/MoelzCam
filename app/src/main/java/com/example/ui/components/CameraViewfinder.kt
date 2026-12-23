@@ -889,7 +889,7 @@ fun AnalogViewfinderBox(
                         .testTag("grd_focus_reticle")
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val accent = Color(0xFF7BE89A)
+                        val accent = Color(0xFF4ADE80)
                         val stroke = 2.dp.toPx()
                         val corner = size.minDimension * 0.24f
                         val w = size.width
@@ -978,7 +978,7 @@ fun AnalogViewfinderBox(
                                     )
                                     val knobY = size.height * (1f - evFraction)
                                     drawCircle(
-                                        color = Color(0xFF7BE89A),
+                                        color = Color(0xFF4ADE80),
                                         radius = 5.dp.toPx(),
                                         center = Offset(cx, knobY)
                                     )
@@ -993,7 +993,7 @@ fun AnalogViewfinderBox(
                                 text = "${evFormatted}EV",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 8.sp,
-                                color = Color(0xFF7BE89A),
+                                color = Color(0xFF4ADE80),
                                 maxLines = 1
                             )
                         }

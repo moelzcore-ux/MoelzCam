@@ -118,7 +118,11 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
             viewModelScope,
             SharingStarted.WhileSubscribed(5000),
             CameraCatalog.cameras.associate {
-                it.id to CameraControlState(it.id, filmRollId = if (it.id == "gr-d") "pos" else "xpro_slide")
+                it.id to CameraControlState(
+                    it.id,
+                    selectedRatioIndex = if (it.id == "gr-d") 2 else 0,
+                    filmRollId = if (it.id == "gr-d") "pos" else "xpro_slide"
+                )
             }
         )
 
@@ -231,7 +235,9 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
 
     fun updateControls(cameraId: String, transform: (CameraControlState) -> CameraControlState) {
         val defaultRoll = if (cameraId == "gr-d") "pos" else "xpro_slide"
-        val current = controlsByCamera.value[cameraId] ?: CameraControlState(cameraId, filmRollId = defaultRoll)
+        val defaultRatio = if (cameraId == "gr-d") 2 else 0
+        val current = controlsByCamera.value[cameraId]
+            ?: CameraControlState(cameraId, selectedRatioIndex = defaultRatio, filmRollId = defaultRoll)
         val updated = transform(current)
         ShutterSoundEngine.playDialTick()
         viewModelScope.launch {
@@ -252,7 +258,9 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
     fun onRawPhotoCaptured(rawBitmap: Bitmap) {
         val spec = activeCamera.value
         val defaultRoll = if (spec.id == "gr-d") "pos" else "xpro_slide"
-        val controls = controlsByCamera.value[spec.id] ?: CameraControlState(spec.id, filmRollId = defaultRoll)
+        val defaultRatio = if (spec.id == "gr-d") 2 else 0
+        val controls = controlsByCamera.value[spec.id]
+            ?: CameraControlState(spec.id, selectedRatioIndex = defaultRatio, filmRollId = defaultRoll)
         val isHeavy = spec.id in setOf("503cw", "lf", "120-m7", "67")
         ShutterSoundEngine.playMechanicalShutter(isHeavyMediumFormat = isHeavy)
 
