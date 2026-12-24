@@ -320,20 +320,18 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                     FilmPipelineEngine.cropToAspectAndScale(rawBitmap, 1.5f, 1100)
                 } else null
                 val isGrDOrCustom = spec.id == "gr-d" || CustomCameraProfile.isCustomCameraId(spec.id)
-                val enableGrDBokeh = isGrDOrCustom && controls.portraitMode && !controls.isSelfieFrontCamera
-                val skipSoftwareBlur = hardwareBokehActive && isGrDOrCustom
+                val skipSoftwareBlur = isGrDOrCustom
                 if (isGrDOrCustom && controls.portraitMode) {
                     Log.d(
                         "moelzCam_GRD",
-                        "Capture PORT: spec=${spec.id}, hardwareBokehActive=$hardwareBokehActive, enableGrDBokeh=$enableGrDBokeh, skipSoftwareBlur=$skipSoftwareBlur, zoom=${controls.zoomFactor}"
+                        "Capture PORT: spec=${spec.id}, hardwareBokehActive=$hardwareBokehActive, skipSoftwareBlur=$skipSoftwareBlur, zoom=${controls.zoomFactor}"
                     )
                 }
                 val processed = FilmPipelineEngine.processSingleFrame(
                     rawBitmap,
                     spec,
                     controls,
-                    skipSoftwarePortraitBlur = skipSoftwareBlur,
-                    enableGrDBokeh = enableGrDBokeh
+                    skipSoftwarePortraitBlur = skipSoftwareBlur
                 )
                 saveProcessedPhoto(spec, controls, processed, rawSource = rawSourceForLightbox)
             }

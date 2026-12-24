@@ -385,7 +385,7 @@ object FilmStockProfiles {
         FilmPresetId.FR2_DISPOSABLE_FLASH -> FilmStockProfile(
             presetId = id,
             contrast = Fr2DisposableTone.CONTRAST,
-            saturation = 1.0f,
+            saturation = Fr2DisposableTone.GLOBAL_SATURATION,
             shadowLift = Fr2DisposableTone.BLACK_LIFT,
             highlightRolloff = 0.16f,
             warmth = 0.02f,
