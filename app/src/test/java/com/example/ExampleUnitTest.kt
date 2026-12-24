@@ -409,4 +409,68 @@ class ExampleUnitTest {
         assertTrue(com.example.film.Fr2DisposableTone.AGSL_SHADER.contains("half4 main"))
         assertFalse(com.example.film.Fr2DisposableTone.AGSL_SHADER.contains("pow("))
     }
+
+    @Test
+    fun wide17OpticalPipelineAndFilmRollCalibrationMatchesSpecs() {
+        val rolls = com.example.film.FilmRollCatalog.rollsForCamera("wide-17")
+        assertEquals(2, rolls.size)
+
+        val xpro = rolls[0].profile
+        val sun400 = rolls[1].profile
+        assertTrue(xpro.wide17OpticalPipeline)
+        assertFalse(xpro.sun400DaylightNegative)
+        assertTrue(sun400.wide17OpticalPipeline)
+        assertTrue(sun400.sun400DaylightNegative)
+
+        // Base optical pipeline shared by all Wide 17 rolls
+        assertEquals(0, xpro.dustCount)
+        assertEquals(0, sun400.dustCount)
+        assertEquals(0, xpro.scratchCount)
+        assertEquals(0, sun400.scratchCount)
+        assertEquals(0f, xpro.lightLeakChance, 0.0001f)
+        assertEquals(0f, sun400.lightLeakChance, 0.0001f)
+
+        assertTrue(com.example.film.Wide17OpticalTone.BASE_CONTRAST in 1.24f..1.26f)
+        assertTrue(com.example.film.Wide17OpticalTone.BLACK_LIFT in 0.012f..0.016f)
+        assertEquals(0.36f, com.example.film.Wide17OpticalTone.VIGNETTE_INNER_RADIUS, 0.0001f)
+        assertEquals(1.05f, com.example.film.Wide17OpticalTone.VIGNETTE_OUTER_RADIUS, 0.0001f)
+        assertEquals(1.85f, com.example.film.Wide17OpticalTone.VIGNETTE_POWER, 0.0001f)
+        assertEquals(0.65f, com.example.film.Wide17OpticalTone.VIGNETTE_STRENGTH, 0.0001f)
+        assertTrue(com.example.film.Wide17OpticalTone.GRAIN_AMOUNT in 0.055f..0.065f)
+        assertTrue(com.example.film.Wide17OpticalTone.MOTION_BLUR_MIN_RATIO in 0.0016f..0.0024f)
+        assertTrue(com.example.film.Wide17OpticalTone.MOTION_BLUR_MAX_RATIO in 0.0016f..0.0024f)
+        assertEquals(0.10f, com.example.film.Wide17OpticalTone.LEAK_INTENSITY_MIN, 0.0001f)
+        assertEquals(0.22f, com.example.film.Wide17OpticalTone.LEAK_INTENSITY_MAX, 0.0001f)
+        assertEquals(0.0028f, com.example.film.Wide17OpticalTone.CA_STRENGTH, 0.00001f)
+        assertEquals(0.58f, com.example.film.Wide17OpticalTone.EDGE_SOFTNESS_START_RADIUS, 0.0001f)
+
+        // SUN 400 color specs
+        assertEquals(-0.010f, com.example.film.Wide17OpticalTone.SUN400_SHADOW_R, 0.0001f)
+        assertEquals(-0.002f, com.example.film.Wide17OpticalTone.SUN400_SHADOW_G, 0.0001f)
+        assertEquals(0.018f, com.example.film.Wide17OpticalTone.SUN400_SHADOW_B, 0.0001f)
+        assertEquals(0.022f, com.example.film.Wide17OpticalTone.SUN400_MID_R, 0.0001f)
+        assertEquals(0.010f, com.example.film.Wide17OpticalTone.SUN400_MID_G, 0.0001f)
+        assertEquals(-0.016f, com.example.film.Wide17OpticalTone.SUN400_MID_B, 0.0001f)
+        assertEquals(0.028f, com.example.film.Wide17OpticalTone.SUN400_HIGH_R, 0.0001f)
+        assertEquals(0.012f, com.example.film.Wide17OpticalTone.SUN400_HIGH_G, 0.0001f)
+        assertEquals(-0.020f, com.example.film.Wide17OpticalTone.SUN400_HIGH_B, 0.0001f)
+        assertEquals(1.14f, com.example.film.Wide17OpticalTone.SUN400_SATURATION, 0.0001f)
+        assertEquals(1.00f, com.example.film.Wide17OpticalTone.SUN400_CONTRAST_MUL, 0.0001f)
+
+        // X-Pro Slide color specs
+        assertEquals(-0.042f, com.example.film.Wide17OpticalTone.XPRO_SHADOW_R, 0.0001f)
+        assertEquals(0.022f, com.example.film.Wide17OpticalTone.XPRO_SHADOW_G, 0.0001f)
+        assertEquals(0.036f, com.example.film.Wide17OpticalTone.XPRO_SHADOW_B, 0.0001f)
+        assertEquals(-0.010f, com.example.film.Wide17OpticalTone.XPRO_MID_R, 0.0001f)
+        assertEquals(0.014f, com.example.film.Wide17OpticalTone.XPRO_MID_G, 0.0001f)
+        assertEquals(0.012f, com.example.film.Wide17OpticalTone.XPRO_MID_B, 0.0001f)
+        assertEquals(0.024f, com.example.film.Wide17OpticalTone.XPRO_HIGH_R, 0.0001f)
+        assertEquals(0.028f, com.example.film.Wide17OpticalTone.XPRO_HIGH_G, 0.0001f)
+        assertEquals(-0.038f, com.example.film.Wide17OpticalTone.XPRO_HIGH_B, 0.0001f)
+        assertEquals(1.24f, com.example.film.Wide17OpticalTone.XPRO_SATURATION, 0.0001f)
+        assertEquals(1.06f, com.example.film.Wide17OpticalTone.XPRO_CONTRAST_MUL, 0.0001f)
+
+        assertTrue(com.example.film.Wide17OpticalTone.AGSL_SHADER.contains("half4 main"))
+        assertFalse(com.example.film.Wide17OpticalTone.AGSL_SHADER.contains("pow("))
+    }
 }

@@ -768,7 +768,7 @@ fun CameraShootingScreen(
                         }
                     } else null,
                     showScanFramePreview = isCamera67 && controls.isFrameEnabled,
-                    applyLiveFilterPreview = isGrDOrCustom || spec.id == "fr2",
+                    applyLiveFilterPreview = isGrDOrCustom || spec.id == "fr2" || spec.id == "wide-17",
                     onWaistFinderToggle = {
                         onUpdateControls { it.copy(waistFinderOpen = !it.waistFinderOpen) }
                     },

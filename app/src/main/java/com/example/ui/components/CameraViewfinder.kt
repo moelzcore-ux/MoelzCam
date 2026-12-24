@@ -102,6 +102,7 @@ import com.example.film.InsAPolaroidTone
 import com.example.film.Portra67Tone
 import com.example.film.SpecialEdgeStyle
 import com.example.film.Vision500TTone
+import com.example.film.Wide17OpticalTone
 import com.example.model.AspectRatioOption
 import com.example.model.CameraControlState
 import com.example.model.CameraSpec
@@ -686,6 +687,25 @@ fun AnalogViewfinderBox(
                                     )
                                 )
                             }
+                        } else if (profile.wide17OpticalPipeline && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            runCatching {
+                                val shader = Wide17OpticalTone.createRuntimeShader(
+                                    width = viewWidthPx.coerceAtLeast(1f),
+                                    height = viewHeightPx.coerceAtLeast(1f),
+                                    evStep = effectivePreviewEv,
+                                    isSun400 = profile.sun400DaylightNegative,
+                                    isFlashShot = controls.flashEnabled
+                                )
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createRuntimeShaderEffect(shader, "inputShader")
+                                )
+                            }.onFailure {
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createColorFilterEffect(
+                                        ColorMatrixColorFilter(previewAndroidColorMatrix)
+                                    )
+                                )
+                            }
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             if (applyLiveFilterPreview || profile.insAPolaroidScan) {
                                 pv.setRenderEffect(
@@ -747,7 +767,8 @@ fun AnalogViewfinderBox(
                         profile.portra400PastelDaylight ||
                         profile.cinemaVision500T ||
                         profile.happinessVintagePrint ||
-                        profile.fr2DisposableIso800
+                        profile.fr2DisposableIso800 ||
+                        profile.wide17OpticalPipeline
                     ) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 val skipCanvasTint = hasCameraPermission && (
                     (applyLiveFilterPreview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ||

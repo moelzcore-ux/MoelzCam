@@ -59,7 +59,8 @@ data class FilmStockProfile(
     val grHighContrastBw: Boolean = false,
     val insAPolaroidScan: Boolean = false,
     val happinessVintagePrint: Boolean = false,
-    val fr2DisposableIso800: Boolean = false
+    val fr2DisposableIso800: Boolean = false,
+    val wide17OpticalPipeline: Boolean = false
 )
 
 data class FilmRollSpec(
@@ -73,20 +74,25 @@ object FilmStockProfiles {
     fun get(id: FilmPresetId): FilmStockProfile = when (id) {
         FilmPresetId.XPRO_SLIDE_VIBRANT -> FilmStockProfile(
             presetId = id,
-            contrast = 1.24f,
-            saturation = 1.32f,
-            shadowLift = 0.04f,
-            warmth = 0.06f,
+            contrast = Wide17OpticalTone.BASE_CONTRAST * Wide17OpticalTone.XPRO_CONTRAST_MUL,
+            saturation = Wide17OpticalTone.XPRO_SATURATION,
+            shadowLift = Wide17OpticalTone.BLACK_LIFT,
+            warmth = -0.02f,
+            tintMagentaGreen = -0.04f,
             shadowTintColor = rgbInt(0, 72, 65),
-            shadowTintStrength = 0.22f,
-            highlightTintColor = rgbInt(255, 224, 150),
-            highlightTintStrength = 0.16f,
-            grainAmount = 0.22f,
-            dustCount = 10,
-            scratchCount = 2,
-            lightLeakChance = 0.55f,
+            shadowTintStrength = 0.28f,
+            highlightTintColor = rgbInt(235, 240, 148),
+            highlightTintStrength = 0.18f,
+            grainAmount = Wide17OpticalTone.GRAIN_AMOUNT,
+            grainCoarse = false,
+            dustCount = 0,
+            scratchCount = 0,
+            lightLeakChance = 0f,
             vignetteShape = VignetteShape.STRONG_ROUND,
-            vignetteStrength = 0.55f
+            vignetteStrength = Wide17OpticalTone.VIGNETTE_STRENGTH,
+            specialEdge = SpecialEdgeStyle.NONE,
+            edgeSoftnessAmount = 0.30f,
+            wide17OpticalPipeline = true
         )
 
         // 120 M7 — Dreamy Kodak Vision3 500T (5219) 3200K Tungsten 120 Medium Format Cinema Negative
@@ -481,35 +487,36 @@ object FilmStockProfiles {
     )
 
     /**
-     * Sun 400 (CN 400) — Classic 35mm daylight color negative:
-     * punchy azure-cyan skies, deep cool-olive foliage, creamy warm highlights with subtle bloom,
-     * natural deep shadow toe curve, organic fine-medium grain, gentle wide-angle edge softness & vignette.
+     * Sun 400 (CN 400) — Classic 35mm warm daylight color negative running on Wide 17's
+     * shared Base Optical Pipeline (high contrast S-curve, heavy wide vignette, dynamic light leaks,
+     * analog grain, lateral CA, micro motion blur, and optical edge softness).
      */
     fun sun400(): FilmStockProfile = FilmStockProfile(
         presetId = FilmPresetId.XPRO_SLIDE_VIBRANT,
-        contrast = 1.18f,
-        saturation = 1.14f,
-        shadowLift = 0.015f,
-        highlightRolloff = 0.15f,
-        warmth = 0.04f,
+        contrast = Wide17OpticalTone.BASE_CONTRAST * Wide17OpticalTone.SUN400_CONTRAST_MUL,
+        saturation = Wide17OpticalTone.SUN400_SATURATION,
+        shadowLift = Wide17OpticalTone.BLACK_LIFT,
+        highlightRolloff = 0.14f,
+        warmth = 0.05f,
         tintMagentaGreen = -0.02f,
-        shadowTintColor = rgbInt(14, 24, 28),
-        shadowTintStrength = 0.16f,
+        shadowTintColor = rgbInt(14, 24, 34),
+        shadowTintStrength = 0.18f,
         highlightTintColor = rgbInt(255, 232, 192),
         highlightTintStrength = 0.18f,
         redBoost = 1.03f,
         yellowBoost = 1.04f,
-        grainAmount = 0.16f,
+        grainAmount = Wide17OpticalTone.GRAIN_AMOUNT,
         grainCoarse = false,
-        dustCount = 4,
-        scratchCount = 1,
-        lightLeakChance = 0.08f,
-        vignetteShape = VignetteShape.SOFT_ROUND,
-        vignetteStrength = 0.38f,
-        specialEdge = SpecialEdgeStyle.THIN_SCAN_BORDER,
-        halationBloom = 0.20f,
+        dustCount = 0,
+        scratchCount = 0,
+        lightLeakChance = 0f,
+        vignetteShape = VignetteShape.STRONG_ROUND,
+        vignetteStrength = Wide17OpticalTone.VIGNETTE_STRENGTH,
+        specialEdge = SpecialEdgeStyle.NONE,
+        halationBloom = 0f,
         sun400DaylightNegative = true,
-        edgeSoftnessAmount = 0.30f
+        edgeSoftnessAmount = 0.30f,
+        wide17OpticalPipeline = true
     )
 }
 

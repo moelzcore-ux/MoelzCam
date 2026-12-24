@@ -71,6 +71,7 @@ object FilmPipelineEngine {
                 InsAPolaroidTone.applyFullFrameAnalogSoftness(cropped, InsAPolaroidTone.SOFTNESS_BLEND)
             profile.softFocusAmount > 0f ->
                 FilmEffects.applyRadialSoftness(cropped, amount = profile.softFocusAmount, sharpCenterRadius = 0.25f)
+            profile.wide17OpticalPipeline -> cropped
             profile.edgeSoftnessAmount > 0f ->
                 FilmEffects.applyRadialSoftness(cropped, amount = profile.edgeSoftnessAmount, sharpCenterRadius = 0.56f)
             else -> cropped

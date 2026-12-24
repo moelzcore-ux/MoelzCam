@@ -54,7 +54,8 @@ object FilmEffects {
             profile.portra400PastelDaylight ||
             profile.cinemaVision500T ||
             profile.happinessVintagePrint ||
-            profile.fr2DisposableIso800
+            profile.fr2DisposableIso800 ||
+            profile.wide17OpticalPipeline
         ) {
             (profile.shadowLift + (1f - c) * 0.08f) * 255f
         } else {
@@ -136,6 +137,16 @@ object FilmEffects {
         if (profile.fr2DisposableIso800) {
             return Fr2DisposableTone.applyFullPipeline(
                 src = src,
+                evStep = evStep,
+                flashStrength = flashStrength,
+                colorFlashGel = colorFlashGel,
+                seed = seed
+            )
+        }
+        if (profile.wide17OpticalPipeline) {
+            return Wide17OpticalTone.applyFullPipeline(
+                src = src,
+                isSun400 = profile.sun400DaylightNegative,
                 evStep = evStep,
                 flashStrength = flashStrength,
                 colorFlashGel = colorFlashGel,
@@ -595,7 +606,8 @@ object FilmEffects {
             profile.portra400PastelDaylight ||
             profile.cinemaVision500T ||
             profile.happinessVintagePrint ||
-            profile.fr2DisposableIso800
+            profile.fr2DisposableIso800 ||
+            profile.wide17OpticalPipeline
         ) {
             // Vignette, halation, and clean analog grain are already baked inside the dedicated
             // tone pipeline so exported photos match the live AGSL preview without double effects.
