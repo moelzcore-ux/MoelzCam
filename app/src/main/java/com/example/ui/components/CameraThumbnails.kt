@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -12,6 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.BrushedSilver
 import com.example.ui.theme.BrushedSilverDark
@@ -28,7 +30,28 @@ import com.example.ui.theme.LomoRed
 import com.example.ui.theme.ShutterRed
 
 /**
+ * Maps a camera ID or display name (case-insensitive) to its high-resolution
+ * transparent skeuomorphic drawable resource, or null if it should fall back
+ * to the procedural Canvas [CameraBodyThumbnail].
+ */
+@DrawableRes
+fun getCameraDrawableRes(cameraIdOrName: String): Int? {
+    val normalized = cameraIdOrName.trim().lowercase()
+    return when (normalized) {
+        "wide-17", "wide17", "wide 17", "lomo lc-wide" -> R.drawable.ic_cam_wide17
+        "120-m7", "120m7", "120 m7", "mamiya 7 ii" -> R.drawable.ic_cam_120m7
+        "67", "medium format 6x7", "classic 6x7 medium format" -> R.drawable.ic_cam_67
+        "fr2", "#fr2", "funsaver", "disposable 35mm" -> R.drawable.ic_cam_funsaver
+        "vid-8", "vid8", "vid 8", "canon super 8", "canon super 8 310xl" -> R.drawable.ic_cam_vid8
+        "gr-d", "grd", "gr d", "ricoh gr digital" -> R.drawable.ic_cam_grd
+        "happiness", "vintage iron 1956", "happiness type 1 (1956)" -> R.drawable.ic_cam_happiness
+        else -> null
+    }
+}
+
+/**
  * Custom 1:1 physical camera body miniature icon for each of the 21 cameras in Camera Library.
+ * Serves as a fallback when no skeuomorphic PNG asset is available via [getCameraDrawableRes].
  */
 @Composable
 fun CameraBodyThumbnail(

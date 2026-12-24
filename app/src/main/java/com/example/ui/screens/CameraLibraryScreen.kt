@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -55,7 +56,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -65,6 +68,7 @@ import com.example.R
 import com.example.model.CameraCategory
 import com.example.model.CameraSpec
 import com.example.ui.components.CameraBodyThumbnail
+import com.example.ui.components.getCameraDrawableRes
 import com.example.ui.theme.InkBlack
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.LomoRed
@@ -406,6 +410,13 @@ private fun CameraLibraryRow(
     onDeleteCustom: () -> Unit,
     onSelect: () -> Unit
 ) {
+    val displayName = if (camera.name.equals("#FR2", ignoreCase = true) || camera.id == "fr2") {
+        "Funsaver"
+    } else {
+        camera.name
+    }
+    val drawableRes = getCameraDrawableRes(camera.id) ?: getCameraDrawableRes(displayName)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -414,15 +425,26 @@ private fun CameraLibraryRow(
             .testTag("camera_card_${camera.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left: 1:1 miniature camera body thumbnail (not sample photo)
+        // Left: 1:1 skeuomorphic camera body icon (or procedural Canvas fallback)
         Box(
             modifier = Modifier
                 .size(74.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(PaperSurface.copy(alpha = 0.65f)),
+                .background(PaperCardBorder.copy(alpha = 0.40f)),
             contentAlignment = Alignment.Center
         ) {
-            CameraBodyThumbnail(cameraId = camera.id, size = 68.dp)
+            if (drawableRes != null) {
+                Image(
+                    painter = painterResource(id = drawableRes),
+                    contentDescription = displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(6.dp)
+                )
+            } else {
+                CameraBodyThumbnail(cameraId = camera.id, size = 68.dp)
+            }
         }
 
         Spacer(modifier = Modifier.width(14.dp))
@@ -452,7 +474,7 @@ private fun CameraLibraryRow(
             }
 
             Text(
-                text = camera.name,
+                text = displayName,
                 style = MaterialTheme.typography.titleLarge,
                 color = InkBlack,
                 maxLines = 1,
@@ -493,7 +515,7 @@ private fun CameraLibraryRow(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.DeleteOutline,
-                            contentDescription = "Delete custom camera ${camera.name}",
+                            contentDescription = "Delete custom camera $displayName",
                             tint = InkMuted,
                             modifier = Modifier.size(20.dp)
                         )
@@ -508,9 +530,9 @@ private fun CameraLibraryRow(
                     Icon(
                         imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = if (isFavorite) {
-                            "Remove ${camera.name} from favorites"
+                            "Remove $displayName from favorites"
                         } else {
-                            "Add ${camera.name} to favorites"
+                            "Add $displayName to favorites"
                         },
                         tint = if (isFavorite) LomoRed else InkMuted,
                         modifier = Modifier.size(22.dp)
