@@ -216,6 +216,7 @@ fun AnalogViewfinderBox(
     zoomOverride: Float? = null,
     onBokehStateChanged: ((Boolean) -> Unit)? = null,
     cornerRadiusDp: Float = 8f,
+    focusAccentColor: Color = Color(0xFF4ADE80),
     onBridgeReady: (CameraCaptureBridge) -> Unit,
     sampleFallback: () -> Bitmap
 ) {
@@ -351,6 +352,7 @@ fun AnalogViewfinderBox(
 
     val isSmoothZoomCamera = spec.id == "gr-d" ||
         spec.id == "67" ||
+        spec.id == "happiness" ||
         CustomCameraProfile.isCustomCameraId(spec.id)
     val rawDesiredZoom = when {
         zoomOverride != null -> zoomOverride
@@ -953,7 +955,7 @@ fun AnalogViewfinderBox(
                         .testTag("grd_focus_reticle")
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val accent = Color(0xFF4ADE80)
+                        val accent = focusAccentColor
                         val stroke = 2.dp.toPx()
                         val corner = size.minDimension * 0.24f
                         val w = size.width
@@ -1042,7 +1044,7 @@ fun AnalogViewfinderBox(
                                     )
                                     val knobY = size.height * (1f - evFraction)
                                     drawCircle(
-                                        color = Color(0xFF4ADE80),
+                                        color = focusAccentColor,
                                         radius = 5.dp.toPx(),
                                         center = Offset(cx, knobY)
                                     )
@@ -1057,7 +1059,7 @@ fun AnalogViewfinderBox(
                                 text = "${evFormatted}EV",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 8.sp,
-                                color = Color(0xFF4ADE80),
+                                color = focusAccentColor,
                                 maxLines = 1
                             )
                         }

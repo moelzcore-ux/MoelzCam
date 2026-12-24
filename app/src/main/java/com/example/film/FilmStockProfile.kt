@@ -162,18 +162,19 @@ object FilmStockProfiles {
             vignetteStrength = 0.28f
         )
 
-        // HAPPINESS (Square 1:1 Vintage Toy/Instant Film) — Faded Vintage Print calibration
+        // HAPPINESS (Square 1:1 Vintage Toy Camera) — Soft Magenta / Dusty Purple calibration
         FilmPresetId.IRON_OLD_TONE -> FilmStockProfile(
             presetId = id,
             contrast = HappinessVintageTone.CONTRAST,
             saturation = HappinessVintageTone.GLOBAL_SATURATION,
             shadowLift = HappinessVintageTone.BLACK_LIFT_R,
-            highlightRolloff = 0.18f,
-            warmth = 0.04f,
-            shadowTintColor = rgbInt(24, 22, 21),
-            shadowTintStrength = 0.08f,
-            highlightTintColor = rgbInt(231, 228, 223),
-            highlightTintStrength = 0.10f,
+            highlightRolloff = 0.19f,
+            warmth = 0.01f,
+            tintMagentaGreen = 0.12f,
+            shadowTintColor = rgbInt(27, 21, 26),
+            shadowTintStrength = 0.16f,
+            highlightTintColor = rgbInt(229, 224, 227),
+            highlightTintStrength = 0.12f,
             grainAmount = HappinessVintageTone.GRAIN_AMOUNT,
             grainCoarse = false,
             dustCount = 0,

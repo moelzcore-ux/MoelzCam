@@ -65,6 +65,7 @@ import com.example.ui.components.Camera135TCBody
 import com.example.ui.components.Camera135ZoomBody
 import com.example.ui.components.Camera67Body
 import com.example.ui.components.CameraBodyGrD
+import com.example.ui.components.HappinessScreen
 import com.example.ui.components.CameraCaptureBridge
 import com.example.ui.components.Fr2DisposableBody
 import com.example.ui.components.HappinessBody
@@ -185,10 +186,11 @@ fun CameraShootingScreen(
             val framePeriodMs = 50L
             val start = System.currentTimeMillis()
             var nextFrameAt = start
+            val maxClipSec = if (spec.id == "happiness") 15.0f else 20.0f
             while (true) {
                 val now = System.currentTimeMillis()
                 val elapsed = (now - start) / 1000f
-                if (elapsed >= 20.0f) {
+                if (elapsed >= maxClipSec) {
                     onFinishBasicVideo()
                     break
                 }
@@ -405,6 +407,109 @@ fun CameraShootingScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.55f)))
+            }
+        }
+        return
+    }
+
+    if (spec.id == "happiness") {
+        var happyMinZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(1.0f) }
+        var happyMaxZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(4.0f) }
+        var happyLiveEv by remember(spec.id, controls.evStep) { mutableFloatStateOf(controls.evStep) }
+        var happyLiveZoom by remember(spec.id, controls.zoomFactor) { mutableFloatStateOf(controls.zoomFactor) }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            val happyViewfinderSlot: @Composable (Modifier) -> Unit = { vfMod ->
+                AnalogViewfinderBox(
+                    spec = spec,
+                    controls = controls,
+                    modifier = vfMod,
+                    enableTapToFocus = true,
+                    showEvSlider = true,
+                    enableHardwareEv = true,
+                    evValue = happyLiveEv,
+                    onEvChange = { newEv ->
+                        happyLiveEv = newEv
+                        onUpdateControls { it.copy(evStep = newEv) }
+                    },
+                    applyLiveFilterPreview = true,
+                    onZoomRangeChanged = { minZ, maxZ ->
+                        happyMinZoom = minZ
+                        happyMaxZoom = maxZ
+                    },
+                    maxZoomCap = 4.0f,
+                    zoomOverride = happyLiveZoom.coerceIn(happyMinZoom, happyMaxZoom),
+                    cornerRadiusDp = 3f,
+                    focusAccentColor = Color(0xFFB89F5D),
+                    onBridgeReady = { captureBridge = it },
+                    sampleFallback = onGenerateSampleScene
+                )
+            }
+
+            HappinessScreen(
+                controls = controls,
+                isVideoMode = isBasicVideoMode,
+                recordingSeconds = basicVideoRecordingSeconds,
+                evValue = happyLiveEv,
+                zoomValue = happyLiveZoom.coerceIn(happyMinZoom, happyMaxZoom),
+                minZoomRatio = happyMinZoom,
+                maxZoomRatio = happyMaxZoom,
+                developingCount = developingCount,
+                onBack = onOpenLibrary,
+                onImportMedia = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onSwitchCamera = {
+                    onUpdateControls { it.copy(isSelfieFrontCamera = !it.isSelfieFrontCamera) }
+                },
+                onOpenGallery = onOpenGallery,
+                onSelectVideoMode = { isBasicVideoMode = it },
+                onEvChange = { nextEv ->
+                    happyLiveEv = nextEv
+                    onUpdateControls { it.copy(evStep = nextEv) }
+                },
+                onZoomChange = { nextZoom ->
+                    val clamped = nextZoom.coerceIn(happyMinZoom, happyMaxZoom)
+                    happyLiveZoom = clamped
+                    onUpdateControls { it.copy(zoomFactor = clamped) }
+                },
+                onShutterPhoto = triggerShutter,
+                onToggleVideoRecord = {
+                    if (basicVideoRecordingSeconds == null) onStartBasicVideo() else onFinishBasicVideo()
+                },
+                viewfinder = happyViewfinderSlot
+            )
+
+            AnimatedVisibility(
+                visible = toastMessage != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 116.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.82f)
+                ) {
+                    Text(
+                        text = toastMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showShutterFlash,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.52f)))
             }
         }
         return
