@@ -336,4 +336,31 @@ class ExampleUnitTest {
         assertTrue(com.example.film.Vision500TTone.AGSL_SHADER.contains("half4 main"))
         assertFalse(com.example.film.Vision500TTone.AGSL_SHADER.contains("pow("))
     }
+
+    @Test
+    fun happinessVintagePrintCalibrationMatchesSpecs() {
+        val cam = CameraCatalog.byId("happiness")
+        assertEquals(listOf(AspectRatioOption.RATIO_1_1), cam.ratios)
+        val profile = FilmStockProfiles.get(cam.filterPreset)
+        assertEquals(FilmPresetId.IRON_OLD_TONE, profile.presetId)
+        assertTrue(profile.happinessVintagePrint)
+        assertFalse(profile.isMonochrome)
+        assertEquals(SpecialEdgeStyle.HAPPINESS_REBATE_BORDER, profile.specialEdge)
+        assertFalse(profile.grainCoarse)
+        assertEquals(0, profile.dustCount)
+        assertEquals(0, profile.scratchCount)
+        assertEquals(0f, profile.lightLeakChance, 0.0001f)
+
+        assertTrue(com.example.film.HappinessVintageTone.CONTRAST in 0.80f..0.84f)
+        assertTrue(com.example.film.HappinessVintageTone.BLACK_LIFT_R in 0.085f..0.105f)
+        assertTrue(com.example.film.HappinessVintageTone.WHITE_POINT in 0.88f..0.91f)
+        assertTrue(com.example.film.HappinessVintageTone.GLOBAL_SATURATION in 0.74f..0.80f)
+        assertTrue(com.example.film.HappinessVintageTone.BLUR_RADIUS_PX in 1.1f..1.5f)
+        assertEquals(0.50f, com.example.film.HappinessVintageTone.BLUR_MIX, 0.0001f)
+        assertTrue(com.example.film.HappinessVintageTone.VIGNETTE_STRENGTH in 0.18f..0.24f)
+        assertTrue(com.example.film.HappinessVintageTone.GRAIN_AMOUNT in 0.055f..0.07f)
+        assertTrue(com.example.film.HappinessVintageTone.BORDER_RATIO_X in 0.022f..0.028f)
+        assertTrue(com.example.film.HappinessVintageTone.AGSL_SHADER.contains("half4 main"))
+        assertFalse(com.example.film.HappinessVintageTone.AGSL_SHADER.contains("pow("))
+    }
 }

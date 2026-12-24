@@ -96,8 +96,10 @@ import com.example.film.FilmEffects
 import com.example.film.FilmRollCatalog
 import com.example.film.FilmStockProfiles
 import com.example.film.GrDPositiveTone
+import com.example.film.HappinessVintageTone
 import com.example.film.InsAPolaroidTone
 import com.example.film.Portra67Tone
+import com.example.film.SpecialEdgeStyle
 import com.example.film.Vision500TTone
 import com.example.model.AspectRatioOption
 import com.example.model.CameraControlState
@@ -632,6 +634,24 @@ fun AnalogViewfinderBox(
                                     )
                                 )
                             }
+                        } else if (profile.happinessVintagePrint && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            runCatching {
+                                val shader = HappinessVintageTone.createRuntimeShader(
+                                    width = viewWidthPx.coerceAtLeast(1f),
+                                    height = viewHeightPx.coerceAtLeast(1f),
+                                    evStep = effectivePreviewEv,
+                                    flashStrength = if (controls.flashEnabled) 0.55f else 0f
+                                )
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createRuntimeShaderEffect(shader, "inputShader")
+                                )
+                            }.onFailure {
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createColorFilterEffect(
+                                        ColorMatrixColorFilter(previewAndroidColorMatrix)
+                                    )
+                                )
+                            }
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             if (applyLiveFilterPreview || profile.insAPolaroidScan) {
                                 pv.setRenderEffect(
@@ -691,7 +711,8 @@ fun AnalogViewfinderBox(
                     profile.insAPolaroidScan ||
                         profile.grPositiveFilm ||
                         profile.portra400PastelDaylight ||
-                        profile.cinemaVision500T
+                        profile.cinemaVision500T ||
+                        profile.happinessVintagePrint
                     ) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 val skipCanvasTint = hasCameraPermission && (
                     (applyLiveFilterPreview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ||
@@ -817,6 +838,49 @@ fun AnalogViewfinderBox(
                     drawRect(color = matteCharcoal, topLeft = Offset(outerW, size.height - outerW - innerW), size = Size(innerSpanW, innerW))
                     drawRect(color = matteCharcoal, topLeft = Offset(outerW, outerW + innerW), size = Size(innerW, innerSpanH))
                     drawRect(color = matteCharcoal, topLeft = Offset(size.width - outerW - innerW, outerW + innerW), size = Size(innerW, innerSpanH))
+                }
+
+                // Camera HAPPINESS matte black film rebate border preview with crisp golden-yellow edge markings
+                if (profile.specialEdge == SpecialEdgeStyle.HAPPINESS_REBATE_BORDER) {
+                    val mx = (size.width * HappinessVintageTone.BORDER_RATIO_X).coerceAtLeast(4f)
+                    val my = (size.width * HappinessVintageTone.BORDER_RATIO_Y).coerceAtLeast(6f)
+                    val matteBlack = Color(0xFF11100F)
+                    val innerSpanH = (size.height - my * 2f).coerceAtLeast(0f)
+
+                    drawRect(color = matteBlack, topLeft = Offset.Zero, size = Size(size.width, my))
+                    drawRect(color = matteBlack, topLeft = Offset(0f, size.height - my), size = Size(size.width, my))
+                    drawRect(color = matteBlack, topLeft = Offset(0f, my), size = Size(mx, innerSpanH))
+                    drawRect(color = matteBlack, topLeft = Offset(size.width - mx, my), size = Size(mx, innerSpanH))
+
+                    val textSizePx = (my * 0.48f).coerceAtLeast(6f)
+                    val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.argb(217, 0xB8, 0x9F, 0x5D)
+                        textSize = textSizePx
+                        typeface = android.graphics.Typeface.create(
+                            android.graphics.Typeface.MONOSPACE,
+                            android.graphics.Typeface.BOLD
+                        )
+                        letterSpacing = 0.14f
+                    }
+                    val fm = labelPaint.fontMetrics
+                    val baselineOffset = -(fm.ascent + fm.descent) * 0.5f
+                    val insetX = mx + size.width * 0.008f
+                    val edgeLabel = "MOELZ >> HAPPINESS"
+
+                    labelPaint.textAlign = android.graphics.Paint.Align.LEFT
+                    drawContext.canvas.nativeCanvas.drawText(
+                        edgeLabel,
+                        insetX,
+                        my * 0.5f + baselineOffset,
+                        labelPaint
+                    )
+                    labelPaint.textAlign = android.graphics.Paint.Align.RIGHT
+                    drawContext.canvas.nativeCanvas.drawText(
+                        edgeLabel,
+                        size.width - insetX,
+                        size.height - my * 0.5f + baselineOffset,
+                        labelPaint
+                    )
                 }
 
             }

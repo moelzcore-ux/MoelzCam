@@ -21,7 +21,8 @@ enum class SpecialEdgeStyle {
     INSTANT_POLAROID_FRAME,
     SUPER8_SPROCKET,
     THIN_SCAN_BORDER,
-    PORTRA_67_SCAN_BORDER
+    PORTRA_67_SCAN_BORDER,
+    HAPPINESS_REBATE_BORDER
 }
 
 data class FilmStockProfile(
@@ -56,7 +57,8 @@ data class FilmStockProfile(
     val portra400PastelDaylight: Boolean = false,
     val grPositiveFilm: Boolean = false,
     val grHighContrastBw: Boolean = false,
-    val insAPolaroidScan: Boolean = false
+    val insAPolaroidScan: Boolean = false,
+    val happinessVintagePrint: Boolean = false
 )
 
 data class FilmRollSpec(
@@ -160,23 +162,27 @@ object FilmStockProfiles {
             vignetteStrength = 0.28f
         )
 
+        // HAPPINESS (Square 1:1 Vintage Toy/Instant Film) — Faded Vintage Print calibration
         FilmPresetId.IRON_OLD_TONE -> FilmStockProfile(
             presetId = id,
-            contrast = 1.05f,
-            saturation = 0.42f,
-            shadowLift = 0.08f,
-            warmth = -0.05f,
-            shadowTintColor = rgbInt(42, 46, 48),
-            shadowTintStrength = 0.24f,
-            highlightTintColor = rgbInt(218, 212, 196),
-            highlightTintStrength = 0.18f,
-            grainAmount = 0.30f,
-            grainCoarse = true,
-            dustCount = 14,
-            scratchCount = 4,
-            lightLeakChance = 0.20f,
-            vignetteShape = VignetteShape.SQUARE_BOX,
-            vignetteStrength = 0.52f
+            contrast = HappinessVintageTone.CONTRAST,
+            saturation = HappinessVintageTone.GLOBAL_SATURATION,
+            shadowLift = HappinessVintageTone.BLACK_LIFT_R,
+            highlightRolloff = 0.18f,
+            warmth = 0.04f,
+            shadowTintColor = rgbInt(24, 22, 21),
+            shadowTintStrength = 0.08f,
+            highlightTintColor = rgbInt(231, 228, 223),
+            highlightTintStrength = 0.10f,
+            grainAmount = HappinessVintageTone.GRAIN_AMOUNT,
+            grainCoarse = false,
+            dustCount = 0,
+            scratchCount = 0,
+            lightLeakChance = 0.0f,
+            vignetteShape = VignetteShape.SOFT_ROUND,
+            vignetteStrength = HappinessVintageTone.VIGNETTE_STRENGTH,
+            specialEdge = SpecialEdgeStyle.HAPPINESS_REBATE_BORDER,
+            happinessVintagePrint = true
         )
 
         FilmPresetId.WET_PLATE_BW -> FilmStockProfile(

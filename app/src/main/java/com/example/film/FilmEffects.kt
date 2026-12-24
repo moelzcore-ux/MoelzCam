@@ -52,7 +52,8 @@ object FilmEffects {
         val translate = if (
             profile.grPositiveFilm ||
             profile.portra400PastelDaylight ||
-            profile.cinemaVision500T
+            profile.cinemaVision500T ||
+            profile.happinessVintagePrint
         ) {
             (profile.shadowLift + (1f - c) * 0.08f) * 255f
         } else {
@@ -115,6 +116,15 @@ object FilmEffects {
         }
         if (profile.cinemaVision500T) {
             return Vision500TTone.applyFullPipeline(
+                src = src,
+                evStep = evStep,
+                flashStrength = flashStrength,
+                colorFlashGel = colorFlashGel,
+                seed = seed
+            )
+        }
+        if (profile.happinessVintagePrint) {
+            return HappinessVintageTone.applyFullPipeline(
                 src = src,
                 evStep = evStep,
                 flashStrength = flashStrength,
@@ -570,7 +580,12 @@ object FilmEffects {
         if (profile.insAPolaroidScan) {
             return InsAPolaroidTone.applyChemicalAndScanOverlays(bitmap, seed)
         }
-        if (profile.grPositiveFilm || profile.portra400PastelDaylight || profile.cinemaVision500T) {
+        if (
+            profile.grPositiveFilm ||
+            profile.portra400PastelDaylight ||
+            profile.cinemaVision500T ||
+            profile.happinessVintagePrint
+        ) {
             // Vignette, halation, and clean analog grain are already baked inside the dedicated
             // tone pipeline so exported photos match the live AGSL preview without double effects.
             return bitmap
@@ -884,7 +899,8 @@ object FilmEffects {
                 out
             }
 
-            SpecialEdgeStyle.PORTRA_67_SCAN_BORDER -> bitmap
+            SpecialEdgeStyle.PORTRA_67_SCAN_BORDER,
+            SpecialEdgeStyle.HAPPINESS_REBATE_BORDER -> bitmap
 
             SpecialEdgeStyle.NONE -> {
                 if (captionText.isNotBlank() || autodateEnabled) {

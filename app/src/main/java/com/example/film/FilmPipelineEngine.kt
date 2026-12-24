@@ -39,10 +39,10 @@ object FilmPipelineEngine {
     ): Bitmap {
         val profile = FilmRollCatalog.resolveProfile(spec, controls.filmRollId)
         val ratioOption = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }
-        val effectiveRatio = if (spec.id == "135-zoom" && controls.panoramaEnabled) {
-            AspectRatioOption.RATIO_PANO.ratio
-        } else {
-            ratioOption.ratio
+        val effectiveRatio = when {
+            spec.id == "135-zoom" && controls.panoramaEnabled -> AspectRatioOption.RATIO_PANO.ratio
+            spec.id == "happiness" -> 1.0f
+            else -> ratioOption.ratio
         }
 
         // 1. Zoom crop if applicable (135 M6 28/52mm, 135 Zoom, VID 8 T/W)
@@ -124,6 +124,10 @@ object FilmPipelineEngine {
             } else {
                 stamped
             }
+            spec.id == "happiness" -> applyHappinessFilmRebateBorder(
+                bitmap = stamped,
+                seed = seed
+            )
             else -> stamped
         }
     }
@@ -332,6 +336,115 @@ object FilmPipelineEngine {
             botBaselineY,
             edgePaint
         )
+
+        return out
+    }
+
+    /**
+     * Wraps Camera "HAPPINESS" 1:1 graded frames in a matte black vintage film negative rebate
+     * border (~2.5% X / ~2.8% Y image width) with subtly rough organic inner film-gate edges and
+     * faded golden-yellow (#B89F5D, alpha 0.85) monospace "MOELZ >> HAPPINESS" edge markings.
+     * Rendered on a fresh Canvas AFTER all grading/blur/grain so text stays crisp.
+     */
+    fun applyHappinessFilmRebateBorder(
+        bitmap: Bitmap,
+        seed: Long
+    ): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val marginX = (w * HappinessVintageTone.BORDER_RATIO_X).roundToInt().coerceAtLeast(8)
+        val marginY = (w * HappinessVintageTone.BORDER_RATIO_Y).roundToInt().coerceAtLeast(10)
+
+        val totalW = w + marginX * 2
+        val totalH = h + marginY * 2
+        val out = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+
+        // Matte black film negative rebate (#11100F)
+        canvas.drawColor(Color.rgb(0x11, 0x10, 0x0F))
+
+        val rng = Random(seed xor 0x4A9912E5L)
+        val phaseA = rng.nextFloat() * (2f * PI.toFloat())
+        val phaseB = rng.nextFloat() * (2f * PI.toFloat())
+        val wobbleAmp = (marginX * 0.14f).coerceIn(0.8f, 3.0f)
+        val cornerPad = (w * 0.004f).coerceIn(1.5f, 5.0f)
+        val steps = 36
+
+        val rect = RectF(
+            marginX.toFloat(),
+            marginY.toFloat(),
+            (marginX + w).toFloat(),
+            (marginY + h).toFloat()
+        )
+        val gatePath = Path().apply {
+            val cw = rect.width()
+            val ch = rect.height()
+            // Top rough organic film gate edge
+            moveTo(rect.left + cornerPad, rect.top)
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                val x = rect.left + cornerPad + (cw - cornerPad * 2f) * t
+                val wave = sin(t * PI.toFloat() * 4.2f + phaseA) * wobbleAmp * 0.42f
+                val jitter = (rng.nextFloat() - 0.5f) * wobbleAmp * 0.78f
+                lineTo(x, rect.top + wave + jitter)
+            }
+            quadTo(rect.right, rect.top, rect.right, rect.top + cornerPad)
+            // Right rough organic film gate edge
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                val y = rect.top + cornerPad + (ch - cornerPad * 2f) * t
+                val wave = sin(t * PI.toFloat() * 3.7f + phaseB) * wobbleAmp * 0.42f
+                val jitter = (rng.nextFloat() - 0.5f) * wobbleAmp * 0.78f
+                lineTo(rect.right + wave + jitter, y)
+            }
+            quadTo(rect.right, rect.bottom, rect.right - cornerPad, rect.bottom)
+            // Bottom rough organic film gate edge
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                val x = rect.right - cornerPad - (cw - cornerPad * 2f) * t
+                val wave = sin(t * PI.toFloat() * 4.5f + phaseB) * wobbleAmp * 0.42f
+                val jitter = (rng.nextFloat() - 0.5f) * wobbleAmp * 0.78f
+                lineTo(x, rect.bottom + wave + jitter)
+            }
+            quadTo(rect.left, rect.bottom, rect.left, rect.bottom - cornerPad)
+            // Left rough organic film gate edge
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                val y = rect.bottom - cornerPad - (ch - cornerPad * 2f) * t
+                val wave = sin(t * PI.toFloat() * 3.9f + phaseA) * wobbleAmp * 0.42f
+                val jitter = (rng.nextFloat() - 0.5f) * wobbleAmp * 0.78f
+                lineTo(rect.left + wave + jitter, y)
+            }
+            quadTo(rect.left, rect.top, rect.left + cornerPad, rect.top)
+            close()
+        }
+
+        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.save()
+        canvas.clipPath(gatePath)
+        canvas.drawBitmap(bitmap, marginX.toFloat(), marginY.toFloat(), imgPaint)
+        canvas.restore()
+
+        // Crisp dot-matrix monospace edge markings in faded golden-yellow (#B89F5D, alpha 0.85)
+        val textSizePx = (marginY * 0.48f).coerceAtLeast(7f)
+        val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(217, 0xB8, 0x9F, 0x5D)
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            letterSpacing = 0.14f
+        }
+        val fm = edgePaint.fontMetrics
+        val baselineCenterOffset = -(fm.ascent + fm.descent) * 0.5f
+        val topBaselineY = marginY * 0.5f + baselineCenterOffset
+        val botBaselineY = marginY + h + marginY * 0.5f + baselineCenterOffset
+        val textInsetX = marginX + (w * 0.008f)
+
+        val edgeLabel = "MOELZ >> HAPPINESS"
+        edgePaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(edgeLabel, textInsetX, topBaselineY, edgePaint)
+
+        edgePaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(edgeLabel, (totalW - textInsetX), botBaselineY, edgePaint)
 
         return out
     }
