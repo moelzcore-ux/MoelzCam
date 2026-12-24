@@ -16,45 +16,69 @@ import kotlin.math.pow
  * Single source of truth for Camera "67" (Classic 6x7 Medium Format) — Portra 400 Daylight.
  * Shared between the real-time AGSL PreviewView shader (API 33+, Samsung Galaxy S25 Ultra)
  * and the CPU still-export pipeline so live preview and exported photos match seamlessly.
+ *
+ * Calibrated directly against classic medium-format Portra 400 daylight & portrait references:
+ * - Creamy peach-ivory highlights & open midtones (gamma 0.94, shoulder 0.70 -> white 0.976)
+ * - Clean matte dark-charcoal shadows (black lift 0.034, subtle cool-neutral depth) with supple contrast (1.00)
+ * - Luminous peach-ivory skin tones (luma +0.022, green suppression -0.010, soft rose warmth)
+ * - Punchy amber/terracotta/taillight reds (+0.16 sat) & warm butter-gold yellows
+ * - Muted dusty olive-forest greens (-0.26 sat, -0.018 luma) & airy pastel cyan-blue sky (-0.24 sat, +0.032 luma)
+ * - Subtle creamy rose-beige midtone warmth (+0.010/+0.002/-0.004) gluing the whole frame together
+ * - Crisp medium-format micro-softness (0.56px @ 14%) & ultra-fine filtered luminance grain (0.022)
  */
 object Portra67Tone {
-    // 1. Tone Curve & Exposure (Low-Medium Contrast, Matte Charcoal Blacks, Creamy Highlights)
-    const val CONTRAST = 0.90f                  // low-medium contrast (0.88f - 0.92f)
-    const val BLACK_LIFT = 0.052f               // matte/charcoal lifted black floor (0.045f - 0.06f)
-    const val GAMMA_MIDTONE_LIFT = 0.96f        // subtle midtone lift (~0.96f)
-    const val SHOULDER_START = 0.72f            // creamy soft compression above luminance 0.72
-    const val HIGHLIGHT_KNEE_RANGE = 0.252f     // converges softly toward ~0.972
-    const val HIGHLIGHT_ROLLOFF = 0.24f
-    const val WHITE_POINT = 0.968f              // warm-soft white point (0.96f - 0.98f)
-    const val WHITE_R = 0.976f
-    const val WHITE_G = 0.968f
-    const val WHITE_B = 0.952f
+    // 1. Tone Curve & Exposure (Supple Medium-Format Latitude, Matte Charcoal, Creamy Ivory Whites)
+    const val CONTRAST = 1.00f                  // balanced creamy contrast (neither flat nor harsh)
+    const val S_CURVE_BLEND = 0.16f             // smooth midtone/shadow separation
+    const val BLACK_LIFT = 0.034f               // clean matte dark-charcoal black floor (no milky haze)
+    const val GAMMA_MIDTONE_LIFT = 0.94f        // open airy Portra 400 midtones & luminous skin
+    const val SHOULDER_START = 0.70f            // early silky highlight compression
+    const val HIGHLIGHT_KNEE_RANGE = 0.278f     // gentle roll-off converging near ~0.978
+    const val HIGHLIGHT_ROLLOFF = 0.26f
+    const val WHITE_POINT = 0.976f              // creamy warm-ivory white point
+    const val WHITE_R = 0.984f
+    const val WHITE_G = 0.976f
+    const val WHITE_B = 0.958f
 
-    // 2. Selective Color / HSL (Signature Medium Format Portra 400 Daylight)
-    const val RED_ORANGE_SAT_BOOST = 0.10f      // +8% to +12% punchy terracotta / red-orange
-    const val SKIN_LUMA_BOOST = 0.014f          // creamy peach/ivory skin highlight lift
-    const val SKIN_GREEN_SUPPRESS = 0.008f      // tame yellow/green cast on skin tones
-    const val SKY_HUE_SHIFT_DEG = -7.0f         // shift blue slightly toward soft pastel cyan
-    const val SKY_SAT_REDUCTION = 0.19f         // -16% to -22% dusty blue sky
-    const val SKY_LUMA_BOOST = 0.026f           // airy sky lift
-    const val GREEN_SAT_REDUCTION = 0.18f       // -18% foliage saturation
-    const val GREEN_HUE_SHIFT_OLIVE = 7.0f      // shift digital yellow-green toward olive/forest
-    const val GREEN_CYAN_SHIFT_OLIVE = -8.0f    // pull cyan-green foliage back to olive/forest
-    const val GREEN_LUMA_TRIM = -0.012f         // subtle depth for rich forest foliage
+    // 2. Selective Color / HSL (Signature Medium Format Portra 400)
+    const val RED_ORANGE_SAT_BOOST = 0.16f      // glowing terracotta, brick & taillight red-orange
+    const val YELLOW_GOLD_HUE_SHIFT = -3.0f     // pulls neon lemon gently toward butter-gold
+    const val SKIN_LUMA_BOOST = 0.022f          // luminous creamy peach/ivory skin lift
+    const val SKIN_RED_BOOST = 0.012f           // delicate healthy rosy-peach blush
+    const val SKIN_GREEN_SUPPRESS = 0.010f      // eliminates yellow-green digital skin cast
+    const val SKIN_BLUE_LIFT = 0.004f
+    const val SKY_HUE_SHIFT_DEG = -8.0f         // airy pastel cyan-blue sky & glass
+    const val SKY_SAT_REDUCTION = 0.24f         // calm dusty pastel sky blue
+    const val SKY_LUMA_BOOST = 0.032f           // bright airy sky lift
+    const val GREEN_SAT_REDUCTION = 0.26f       // sophisticated muted olive-forest foliage
+    const val GREEN_HUE_SHIFT_OLIVE = 9.0f      // shift digital lime toward warm olive
+    const val GREEN_CYAN_SHIFT_OLIVE = -10.0f   // pull cyan-green canopy back to forest olive
+    const val GREEN_LUMA_TRIM = -0.018f         // quiet, deep foliage depth
 
-    // 3. Medium Format Micro-Softness, Ultra-Fine Grain & Minimal Vignette
-    const val BLUR_RADIUS_PX = 0.62f            // very light organic micro-softness (no blur)
-    const val BLUR_MIX = 0.18f                  // 18% blend to remove S25 Ultra oversharpening
-    const val GRAIN_AMOUNT = 0.034f             // ultra-fine analog luminance grain (0.028f - 0.04f)
-    const val VIGNETTE_STRENGTH = 0.08f         // minimal falloff (0.06f - 0.10f)
+    // 3. Global Paper Cast Balance (Cool-Neutral Charcoal Shadows vs Creamy Warm Highlights)
+    const val SHADOW_COOL_R = -0.003f
+    const val SHADOW_COOL_G = 0.001f
+    const val SHADOW_COOL_B = 0.002f
+    const val MID_WARM_R = 0.010f
+    const val MID_WARM_G = 0.002f
+    const val MID_WARM_B = -0.004f
+    const val HIGH_CREAM_R = 0.012f
+    const val HIGH_CREAM_G = 0.005f
+    const val HIGH_CREAM_B = -0.010f
 
-    // 4. Clean 6x7 Flat Scan Frame Ratios (relative to image width)
+    // 4. Medium Format Micro-Softness, Ultra-Fine Grain & Minimal Vignette
+    const val BLUR_RADIUS_PX = 0.56f            // ultra-light organic micro-softness (keeps detail crisp)
+    const val BLUR_MIX = 0.14f                  // 14% blend to remove digital oversharpening halos
+    const val GRAIN_AMOUNT = 0.022f             // velvety ultra-fine 6x7 monochrome grain
+    const val VIGNETTE_STRENGTH = 0.07f         // minimal natural medium-format lens falloff
+
+    // 5. Clean 6x7 Flat Scan Frame Ratios (relative to image width)
     const val INNER_BORDER_RATIO = 0.015f       // ~1.2% - 1.8% thin matte black inner border
     const val OUTER_MARGIN_RATIO = 0.020f       // ~2.0% clean white outer margin
 
     /**
      * Adreno-safe AGSL shader (zero `pow()`, bounded polynomial hash, smooth soft-knee shoulder)
-     * implementing Portra 400 Daylight medium format grading for live camera preview on API 33+.
+     * implementing Portra 400 Daylight medium-format grading for live PreviewView on API 33+.
      */
     val AGSL_SHADER: String = """
         uniform shader inputShader;
@@ -69,35 +93,45 @@ object Portra67Tone {
             return fract((q.x + q.y) * q.x);
         }
 
+        // Bilinearly filtered ultra-fine medium-format luminance grain
+        float softGrain(float2 p) {
+            float2 ip = floor(p);
+            float2 fp = p - ip;
+            fp = fp * fp * (3.0 - 2.0 * fp);
+            float a = hash21(ip);
+            float b = hash21(ip + float2(1.0, 0.0));
+            float c = hash21(ip + float2(0.0, 1.0));
+            float d = hash21(ip + float2(1.0, 1.0));
+            return mix(mix(a, b, fp.x), mix(c, d, fp.x), fp.y);
+        }
+
         float3 softKneeCompress(float3 col) {
             float inLum = dot(col, float3(0.299, 0.587, 0.114));
-            if (inLum > 0.72) {
-                float h = inLum - 0.72;
-                float kneeLum = 0.72 + 0.252 * (1.0 - exp(-h * 3.96));
+            if (inLum > 0.70) {
+                float h = inLum - 0.70;
+                float kneeLum = 0.70 + 0.278 * (1.0 - exp(-h * 3.60));
                 col = col * (kneeLum / max(inLum, 0.0001));
             }
             return clamp(col, 0.0, 1.0);
         }
 
-        float3 gammaLift096(float3 x) {
+        float3 gammaLift094(float3 x) {
             float3 safeX = max(x, float3(0.0001));
-            return clamp(exp(log(safeX) * 0.96), 0.0, 1.0);
+            return clamp(exp(log(safeX) * 0.94), 0.0, 1.0);
         }
 
         float3 gradePortra67(float3 src, float2 uv, float2 fragCoord) {
-            // 1. Exposure + creamy highlight roll-off above luminance 0.72
+            // 1. Exposure + early silky highlight roll-off above luminance 0.70
             float3 col = softKneeCompress(clamp(src * evMul, 0.0, 1.45));
 
-            // 2. Subtle midtone lift (gamma ~0.96) + lifted matte charcoal blacks (0.052)
-            //    + warm-soft white point (0.976, 0.968, 0.952) -> effective low-medium contrast (~0.90)
-            float3 liftedMid = gammaLift096(col);
+            // 2. Open Portra 400 midtones (gamma 0.94) + gentle S-curve (0.16)
+            //    + clean matte dark-charcoal blacks (0.034) + creamy ivory white (0.984, 0.976, 0.958)
+            float3 liftedMid = gammaLift094(col);
             float3 softS = liftedMid * liftedMid * (3.0 - 2.0 * liftedMid);
-            float3 curved = mix(liftedMid, softS, 0.08);
-            float3 c = mix(float3(0.052, 0.052, 0.052), float3(0.976, 0.968, 0.952), curved);
-            c = clamp((c - 0.5) * 0.985 + 0.5, 0.0, 1.0);
-            c = max(c, float3(0.050, 0.050, 0.049));
+            float3 curved = mix(liftedMid, softS, 0.16);
+            float3 c = mix(float3(0.034, 0.034, 0.035), float3(0.984, 0.976, 0.958), curved);
 
-            // 3. Selective Color / HSL (signature Portra 400 Daylight)
+            // 3. Selective Color / HSL (signature Portra 400 Daylight & Portrait palette)
             float maxC = max(c.r, max(c.g, c.b));
             float minC = min(c.r, min(c.g, c.b));
             float d = maxC - minC;
@@ -114,60 +148,68 @@ object Portra67Tone {
                     h = ((c.r - c.g) / d + 4.0) * 60.0;
                 }
 
-                // Wrapped angular weight for Red / Orange / Terracotta (346..40 deg)
-                float distRedWrap = min(abs(h - 12.0), 360.0 - abs(h - 12.0));
-                float redOrangeMask = (1.0 - smoothstep(18.0, 36.0, distRedWrap))
-                    * smoothstep(0.09, 0.28, s)
-                    * smoothstep(0.10, 0.30, l)
+                // Wrapped angular weight for Red / Orange / Terracotta / Taillights (344..42 deg)
+                float distRedWrap = min(abs(h - 14.0), 360.0 - abs(h - 14.0));
+                float redOrangeMask = (1.0 - smoothstep(18.0, 38.0, distRedWrap))
+                    * smoothstep(0.08, 0.28, s)
+                    * smoothstep(0.10, 0.28, l)
                     * (1.0 - smoothstep(0.84, 0.96, l));
 
-                // Skin tone mask (natural peach/ivory: hue 12..44, gentle chroma, mid-high luma)
+                // Butter-gold yellow mask (license plates, sunlit wood/hair; hue 40..66)
+                float yellowMask = smoothstep(38.0, 48.0, h)
+                    * (1.0 - smoothstep(60.0, 72.0, h))
+                    * smoothstep(0.12, 0.30, s);
+
+                // Signature Portra 400 Skin tone mask (peach-ivory; hue 10..44)
                 float skinMask = smoothstep(10.0, 19.0, h)
                     * (1.0 - smoothstep(34.0, 46.0, h))
-                    * smoothstep(0.10, 0.22, s)
+                    * smoothstep(0.08, 0.22, s)
                     * (1.0 - smoothstep(0.56, 0.72, s))
-                    * smoothstep(0.28, 0.44, l)
-                    * (1.0 - smoothstep(0.86, 0.96, l));
+                    * smoothstep(0.24, 0.42, l)
+                    * (1.0 - smoothstep(0.88, 0.97, l));
 
-                // Blue / Cyan sky & water mask (hue 180..258)
+                // Blue / Cyan sky & steel-blue car glass mask (hue 178..258)
                 float skyMask = smoothstep(178.0, 200.0, h)
                     * (1.0 - smoothstep(236.0, 258.0, h))
                     * smoothstep(0.06, 0.20, s)
                     * smoothstep(0.18, 0.40, l);
 
-                // Green foliage mask split into yellowish-green (52..105) & cyan-green (132..172)
-                float yellowGreenMask = smoothstep(50.0, 68.0, h)
-                    * (1.0 - smoothstep(98.0, 118.0, h))
+                // Foliage mask split into yellow-green (58..112) & forest/cyan-green (90..182)
+                float yellowGreenMask = smoothstep(58.0, 74.0, h)
+                    * (1.0 - smoothstep(100.0, 120.0, h))
                     * smoothstep(0.06, 0.20, s);
                 float deepGreenMask = smoothstep(90.0, 112.0, h)
-                    * (1.0 - smoothstep(148.0, 174.0, h))
+                    * (1.0 - smoothstep(150.0, 176.0, h))
                     * smoothstep(0.06, 0.20, s);
                 float cyanGreenMask = smoothstep(130.0, 148.0, h)
-                    * (1.0 - smoothstep(166.0, 182.0, h))
+                    * (1.0 - smoothstep(166.0, 184.0, h))
                     * smoothstep(0.06, 0.20, s);
                 float foliageMask = clamp(max(yellowGreenMask, deepGreenMask), 0.0, 1.0);
 
-                // Hue shifts: sky -> pastel cyan, foliage -> rich olive/forest, skin -> clean peach
-                float hDelta = -7.0 * skyMask
-                    + 7.0 * yellowGreenMask
-                    - 8.0 * cyanGreenMask
+                // Hue shifts: sky -> airy pastel cyan, foliage -> muted olive-forest,
+                // lemon yellow -> creamy butter-gold, skin -> soft rosy-peach
+                float hDelta = -8.0 * skyMask
+                    + 9.0 * yellowGreenMask
+                    - 10.0 * cyanGreenMask
+                    - 3.0 * yellowMask
                     - 2.0 * skinMask;
                 h = mod(h + hDelta + 360.0, 360.0);
 
-                // Saturation tuning: rich red/orange (+10%), dusty sky (-19%), olive foliage (-18%)
-                // Guard skin tones from oversaturating when overlapping warm red/orange hues.
-                float warmBoost = 1.0 + 0.10 * redOrangeMask * (1.0 - skinMask * 0.65);
+                // Saturation tuning: glowing red/orange (+16%), soft peak yellow (-6%),
+                // dusty pastel sky (-24%), muted olive-forest foliage (-26%)
+                float warmBoost = 1.0 + 0.16 * redOrangeMask * (1.0 - skinMask * 0.68);
+                float yellowTrim = 1.0 - 0.06 * yellowMask * smoothstep(0.42, 0.78, s);
                 s = clamp(
-                    s * warmBoost * (1.0 - 0.19 * skyMask) * (1.0 - 0.18 * foliageMask),
+                    s * warmBoost * yellowTrim * (1.0 - 0.24 * skyMask) * (1.0 - 0.26 * foliageMask),
                     0.0,
                     1.0
                 );
 
-                // Luminance tuning: airy sky (+0.026), creamy skin (+0.014), richer olive foliage (-0.012)
+                // Luminance tuning: airy sky (+0.032), luminous skin (+0.022), deep quiet foliage (-0.018)
                 l = clamp(
-                    l + 0.026 * skyMask * (1.0 - l * 0.35)
-                      + 0.014 * skinMask * (1.0 - l * 0.45)
-                      - 0.012 * foliageMask * smoothstep(0.18, 0.55, l),
+                    l + 0.032 * skyMask * (1.0 - l * 0.35)
+                      + 0.022 * skinMask * (1.0 - l * 0.42)
+                      - 0.018 * foliageMask * smoothstep(0.16, 0.55, l),
                     0.0,
                     1.0
                 );
@@ -176,17 +218,27 @@ object Portra67Tone {
                 float3 rgbPrime = clamp(abs(mod(h / 60.0 + float3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
                 c = clamp(float3(l) + chromaOut * (rgbPrime - 0.5), 0.0, 1.0);
 
-                // Clean ivory/peach skin balance (remove subtle yellow-green digital cast)
+                // Signature rosy-peach ivory skin tone finish
                 if (skinMask > 0.001) {
-                    c = clamp(c + float3(0.006, -0.008, 0.004) * skinMask, 0.0, 1.0);
+                    c = clamp(c + float3(0.012, -0.010, 0.004) * skinMask, 0.0, 1.0);
                 }
             }
 
-            // 4. Warm-neutral balance for beige, sand, wood, and concrete midtones
+            // 4. Classic Portra 400 split balance:
+            //    cool-neutral charcoal shadows vs creamy warm-rose midtones & peach-ivory highlights
             float mLum = dot(c, float3(0.299, 0.587, 0.114));
-            float dMid = mLum - 0.50;
-            float midBell = exp(-(dMid * dMid) / 0.10) * smoothstep(0.14, 0.30, mLum);
-            c = clamp(c + float3(0.008, 0.003, -0.005) * midBell, 0.0, 1.0);
+            float shadowMask = 1.0 - smoothstep(0.05, 0.34, mLum);
+            float dMid = mLum - 0.52;
+            float midBell = exp(-(dMid * dMid) / 0.11) * smoothstep(0.14, 0.32, mLum);
+            float highMask = smoothstep(0.66, 0.94, mLum);
+
+            c = clamp(
+                c + float3(-0.003, 0.001, 0.002) * shadowMask
+                  + float3(0.010, 0.002, -0.004) * midBell
+                  + float3(0.012, 0.005, -0.010) * highMask,
+                0.0,
+                1.0
+            );
 
             // Optional flash falloff
             if (flashStrength > 0.001) {
@@ -195,15 +247,18 @@ object Portra67Tone {
                 c *= (1.0 + fCenter * flashStrength * 0.22 - (1.0 - fCenter) * flashStrength * 0.09);
             }
 
-            // 5. Minimal natural vignette (0.08 toward matte charcoal; no dark corners)
+            // 5. Minimal natural medium-format vignette (0.07 toward dark matte charcoal)
             float2 vd = uv - float2(0.5, 0.5);
-            float vig = smoothstep(0.48, 0.96, length(vd)) * 0.08;
-            c = mix(c, float3(0.050, 0.049, 0.048), vig);
+            float vig = smoothstep(0.50, 0.96, length(vd)) * 0.07;
+            c = mix(c, float3(0.034, 0.034, 0.035), vig);
 
-            // 6. Ultra-fine analog luminance grain concentrated subtly in midtones (0.034)
+            // 6. Velvety ultra-fine 6x7 luminance grain (0.022), faded gently in bright highlights
             float gLum = dot(c, float3(0.299, 0.587, 0.114));
-            float midGrainWeight = 4.0 * gLum * (1.0 - gLum);
-            float n = (hash21(fragCoord) + hash21(fragCoord + float2(19.0, 37.0)) - 1.0) * 0.034 * midGrainWeight;
+            float hiFade = 1.0 - smoothstep(0.68, 0.95, gLum);
+            float grainWeight = (0.42 + 0.58 * (4.0 * gLum * (1.0 - gLum))) * (0.35 + 0.65 * hiFade);
+            float g1 = softGrain(fragCoord * 0.78);
+            float g2 = softGrain(fragCoord * 1.05 + float2(19.0, 37.0));
+            float n = ((g1 * 0.72 + g2 * 0.28) - 0.5) * 2.0 * 0.022 * grainWeight;
             c += float3(n);
 
             return clamp(c, 0.0, 1.0);
@@ -214,8 +269,8 @@ object Portra67Tone {
             float2 uv = clamp(fragCoord / safeRes, 0.0, 1.0);
             float4 center = inputShader.eval(fragCoord);
 
-            // Very light 9-tap micro-softness (radius 0.62px, mix 18%) to tame digital oversharpening
-            float r = 0.62;
+            // Ultra-light 9-tap medium-format micro-softness (radius 0.56px, mix 14%)
+            float r = 0.56;
             float d = r * 0.7071;
             float3 blurred = center.rgb * 0.24
                 + (inputShader.eval(fragCoord + float2(r, 0.0)).rgb
@@ -226,7 +281,7 @@ object Portra67Tone {
                  + inputShader.eval(fragCoord + float2(-d, d)).rgb
                  + inputShader.eval(fragCoord + float2(d, -d)).rgb
                  + inputShader.eval(fragCoord + float2(-d, -d)).rgb) * 0.07;
-            float3 organic = mix(center.rgb, blurred, 0.18);
+            float3 organic = mix(center.rgb, blurred, 0.14);
 
             return half4(gradePortra67(organic, uv, fragCoord), 1.0);
         }
@@ -251,13 +306,36 @@ object Portra67Tone {
         return t * t * (3f - 2f * t)
     }
 
+    private fun hash21(ix: Int, iy: Int, seedOffset: Int): Float {
+        var h = (ix * 374761393 + iy * 668265263 + seedOffset * 1442695041)
+        h = (h xor (h ushr 13)) * 1274126177
+        h = h xor (h ushr 16)
+        return ((h ushr 8) and 0xFFFFFF) / 16777216f
+    }
+
+    private fun softGrain(px: Float, py: Float, seedOffset: Int): Float {
+        val ix = kotlin.math.floor(px).toInt()
+        val iy = kotlin.math.floor(py).toInt()
+        var fx = px - ix
+        var fy = py - iy
+        fx = fx * fx * (3f - 2f * fx)
+        fy = fy * fy * (3f - 2f * fy)
+        val a = hash21(ix, iy, seedOffset)
+        val b = hash21(ix + 1, iy, seedOffset)
+        val c = hash21(ix, iy + 1, seedOffset)
+        val d = hash21(ix + 1, iy + 1, seedOffset)
+        val top = a + (b - a) * fx
+        val bot = c + (d - c) * fx
+        return top + (bot - top) * fy
+    }
+
     /**
      * Exact CPU pipeline counterpart to [AGSL_SHADER] for Camera "67" still photo export:
-     * micro-softness (0.62px, 18% blend) -> creamy shoulder (>0.72) -> gamma 0.96 lift ->
-     * lifted matte charcoal blacks (0.052) -> warm-soft white point (0.968) ->
-     * selective HSL (punchy terracotta/red-orange +10%, creamy ivory skin, dusty cyan sky -19%,
-     * olive/forest foliage -18%, warm-neutral beige) -> minimal vignette (0.08) ->
-     * ultra-fine analog luminance grain (0.034).
+     * micro-softness (0.56px, 14%) -> silky shoulder (>0.70) -> gamma 0.94 + gentle S-curve (0.16) ->
+     * matte dark-charcoal lift (0.034) -> creamy ivory white (0.976) -> selective HSL (glowing
+     * red/terracotta +16%, butter-gold yellow, rosy-peach ivory skin, airy pastel cyan sky -24%,
+     * muted olive-forest foliage -26%) -> Portra split warmth -> minimal vignette (0.07) ->
+     * velvety ultra-fine filtered luminance grain (0.022).
      */
     fun applyFullPipeline(
         src: Bitmap,
@@ -271,7 +349,7 @@ object Portra67Tone {
         val srcPx = IntArray(w * h)
         src.getPixels(srcPx, 0, w, 0, 0, w, h)
 
-        // 1. Very thin 9-tap micro-softness (18% blend) to remove S25 Ultra digital oversharpening
+        // 1. Ultra-light 9-tap micro-softness (14% blend) to remove digital oversharpening halos
         val outPx = IntArray(w * h)
         val invMix = 1f - BLUR_MIX
         for (y in 0 until h) {
@@ -321,30 +399,26 @@ object Portra67Tone {
             }
         }
 
-        // 2. Tone curve + selective HSL + warm-neutral midtones + minimal vignette + fine grain
+        // 2. Tone curve + selective HSL + Portra split warmth + minimal vignette + velvety fine grain
         val evMul = 2f.pow(evStep * 0.44f)
         val gammaLut = FloatArray(256) { i ->
             (i / 255f).coerceAtLeast(0.0001f).pow(GAMMA_MIDTONE_LIFT).coerceIn(0f, 1f)
         }
-
-        var rngState = (seed xor 0x67BEEF40L).toInt()
-        fun nextUnitFloat(): Float {
-            rngState = rngState * 1664525 + 1013904223
-            return ((rngState ushr 8) and 0xFFFFFF) / 16777216f
-        }
-
+        val seedInt = (seed xor 0x67BEEF40L).toInt()
         val gelColor = colorFlashGel.color
         val invW = 1f / w.coerceAtLeast(1)
         val invH = 1f / h.coerceAtLeast(1)
 
         for (y in 0 until h) {
             val rowOff = y * w
+            val fy = y.toFloat()
             val uvy = y * invH
             for (x in 0 until w) {
                 val idx = rowOff + x
+                val fx = x.toFloat()
                 val px = outPx[idx]
 
-                // Exposure + creamy highlight roll-off above luminance 0.72
+                // Exposure + early silky highlight roll-off above luminance 0.70
                 var r0 = (((px shr 16) and 0xFF) / 255f * evMul).coerceIn(0f, 1.45f)
                 var g0 = (((px shr 8) and 0xFF) / 255f * evMul).coerceIn(0f, 1.45f)
                 var b0 = ((px and 0xFF) / 255f * evMul).coerceIn(0f, 1.45f)
@@ -352,7 +426,7 @@ object Portra67Tone {
                 if (inLum > SHOULDER_START) {
                     val hExcess = inLum - SHOULDER_START
                     val kneeLum = SHOULDER_START +
-                        HIGHLIGHT_KNEE_RANGE * (1f - exp((-hExcess * 3.96f).toDouble()).toFloat())
+                        HIGHLIGHT_KNEE_RANGE * (1f - exp((-hExcess * 3.60f).toDouble()).toFloat())
                     val ratio = kneeLum / max(inLum, 0.0001f)
                     r0 *= ratio
                     g0 *= ratio
@@ -362,19 +436,19 @@ object Portra67Tone {
                 g0 = g0.coerceIn(0f, 1f)
                 b0 = b0.coerceIn(0f, 1f)
 
-                // Gamma lift (0.96) + gentle S blend + matte charcoal lift (0.052) + warm white point
+                // Open midtones (gamma 0.94) + gentle S-curve (0.16) + matte dark charcoal + creamy ivory white
                 val gr0 = gammaLut[(r0 * 255f).toInt().coerceIn(0, 255)]
                 val gg0 = gammaLut[(g0 * 255f).toInt().coerceIn(0, 255)]
                 val gb0 = gammaLut[(b0 * 255f).toInt().coerceIn(0, 255)]
-                val sr0 = gr0 + (gr0 * gr0 * (3f - 2f * gr0) - gr0) * 0.08f
-                val sg0 = gg0 + (gg0 * gg0 * (3f - 2f * gg0) - gg0) * 0.08f
-                val sb0 = gb0 + (gb0 * gb0 * (3f - 2f * gb0) - gb0) * 0.08f
+                val sr0 = gr0 + (gr0 * gr0 * (3f - 2f * gr0) - gr0) * S_CURVE_BLEND
+                val sg0 = gg0 + (gg0 * gg0 * (3f - 2f * gg0) - gg0) * S_CURVE_BLEND
+                val sb0 = gb0 + (gb0 * gb0 * (3f - 2f * gb0) - gb0) * S_CURVE_BLEND
 
-                var r = ((BLACK_LIFT + (WHITE_R - BLACK_LIFT) * sr0 - 0.5f) * 0.985f + 0.5f).coerceAtLeast(0.050f)
-                var g = ((BLACK_LIFT + (WHITE_G - BLACK_LIFT) * sg0 - 0.5f) * 0.985f + 0.5f).coerceAtLeast(0.050f)
-                var b = ((BLACK_LIFT + (WHITE_B - BLACK_LIFT) * sb0 - 0.5f) * 0.985f + 0.5f).coerceAtLeast(0.049f)
+                var r = BLACK_LIFT + (WHITE_R - BLACK_LIFT) * sr0
+                var g = BLACK_LIFT + (WHITE_G - BLACK_LIFT) * sg0
+                var b = (BLACK_LIFT + 0.001f) + (WHITE_B - (BLACK_LIFT + 0.001f)) * sb0
 
-                // Selective Color / HSL (signature Portra 400 Daylight)
+                // Selective Color / HSL (signature Portra 400 Daylight & Portrait palette)
                 val maxC = max(r, max(g, b))
                 val minC = min(r, min(g, b))
                 val d = maxC - minC
@@ -388,50 +462,56 @@ object Portra67Tone {
                         else -> ((r - g) / d + 4f) * 60f
                     }
 
-                    val distRedWrap = min(abs(hDeg - 12f), 360f - abs(hDeg - 12f))
-                    val redOrangeMask = (1f - smoothstep(18f, 36f, distRedWrap)) *
-                        smoothstep(0.09f, 0.28f, s) *
-                        smoothstep(0.10f, 0.30f, l) *
+                    val distRedWrap = min(abs(hDeg - 14f), 360f - abs(hDeg - 14f))
+                    val redOrangeMask = (1f - smoothstep(18f, 38f, distRedWrap)) *
+                        smoothstep(0.08f, 0.28f, s) *
+                        smoothstep(0.10f, 0.28f, l) *
                         (1f - smoothstep(0.84f, 0.96f, l))
+
+                    val yellowMask = smoothstep(38f, 48f, hDeg) *
+                        (1f - smoothstep(60f, 72f, hDeg)) *
+                        smoothstep(0.12f, 0.30f, s)
 
                     val skinMask = smoothstep(10f, 19f, hDeg) *
                         (1f - smoothstep(34f, 46f, hDeg)) *
-                        smoothstep(0.10f, 0.22f, s) *
+                        smoothstep(0.08f, 0.22f, s) *
                         (1f - smoothstep(0.56f, 0.72f, s)) *
-                        smoothstep(0.28f, 0.44f, l) *
-                        (1f - smoothstep(0.86f, 0.96f, l))
+                        smoothstep(0.24f, 0.42f, l) *
+                        (1f - smoothstep(0.88f, 0.97f, l))
 
                     val skyMask = smoothstep(178f, 200f, hDeg) *
                         (1f - smoothstep(236f, 258f, hDeg)) *
                         smoothstep(0.06f, 0.20f, s) *
                         smoothstep(0.18f, 0.40f, l)
 
-                    val yellowGreenMask = smoothstep(50f, 68f, hDeg) *
-                        (1f - smoothstep(98f, 118f, hDeg)) *
+                    val yellowGreenMask = smoothstep(58f, 74f, hDeg) *
+                        (1f - smoothstep(100f, 120f, hDeg)) *
                         smoothstep(0.06f, 0.20f, s)
                     val deepGreenMask = smoothstep(90f, 112f, hDeg) *
-                        (1f - smoothstep(148f, 174f, hDeg)) *
+                        (1f - smoothstep(150f, 176f, hDeg)) *
                         smoothstep(0.06f, 0.20f, s)
                     val cyanGreenMask = smoothstep(130f, 148f, hDeg) *
-                        (1f - smoothstep(166f, 182f, hDeg)) *
+                        (1f - smoothstep(166f, 184f, hDeg)) *
                         smoothstep(0.06f, 0.20f, s)
                     val foliageMask = max(yellowGreenMask, deepGreenMask).coerceIn(0f, 1f)
 
                     val hDelta = SKY_HUE_SHIFT_DEG * skyMask +
                         GREEN_HUE_SHIFT_OLIVE * yellowGreenMask +
-                        GREEN_CYAN_SHIFT_OLIVE * cyanGreenMask -
+                        GREEN_CYAN_SHIFT_OLIVE * cyanGreenMask +
+                        YELLOW_GOLD_HUE_SHIFT * yellowMask -
                         2f * skinMask
                     hDeg = (hDeg + hDelta + 360f) % 360f
 
-                    val warmBoost = 1f + RED_ORANGE_SAT_BOOST * redOrangeMask * (1f - skinMask * 0.65f)
-                    s = (s * warmBoost *
+                    val warmBoost = 1f + RED_ORANGE_SAT_BOOST * redOrangeMask * (1f - skinMask * 0.68f)
+                    val yellowTrim = 1f - 0.06f * yellowMask * smoothstep(0.42f, 0.78f, s)
+                    s = (s * warmBoost * yellowTrim *
                         (1f - SKY_SAT_REDUCTION * skyMask) *
                         (1f - GREEN_SAT_REDUCTION * foliageMask)).coerceIn(0f, 1f)
 
                     l = (l +
                         SKY_LUMA_BOOST * skyMask * (1f - l * 0.35f) +
-                        SKIN_LUMA_BOOST * skinMask * (1f - l * 0.45f) +
-                        GREEN_LUMA_TRIM * foliageMask * smoothstep(0.18f, 0.55f, l)).coerceIn(0f, 1f)
+                        SKIN_LUMA_BOOST * skinMask * (1f - l * 0.42f) +
+                        GREEN_LUMA_TRIM * foliageMask * smoothstep(0.16f, 0.55f, l)).coerceIn(0f, 1f)
 
                     val chromaOut = (1f - abs(2f * l - 1f)) * s
                     val h6 = hDeg / 60f
@@ -443,19 +523,22 @@ object Portra67Tone {
                     b = (l + chromaOut * (pb - 0.5f)).coerceIn(0f, 1f)
 
                     if (skinMask > 0.001f) {
-                        r = (r + 0.006f * skinMask).coerceIn(0f, 1f)
+                        r = (r + SKIN_RED_BOOST * skinMask).coerceIn(0f, 1f)
                         g = (g - SKIN_GREEN_SUPPRESS * skinMask).coerceIn(0f, 1f)
-                        b = (b + 0.004f * skinMask).coerceIn(0f, 1f)
+                        b = (b + SKIN_BLUE_LIFT * skinMask).coerceIn(0f, 1f)
                     }
                 }
 
-                // Warm-neutral balance for beige, sand, wood, and concrete midtones
+                // Classic Portra 400 split balance: cool-neutral shadows vs creamy warm-rose midtones & highlights
                 val mLum = 0.299f * r + 0.587f * g + 0.114f * b
-                val dMid = mLum - 0.50f
-                val midBell = exp((-(dMid * dMid) / 0.10f).toDouble()).toFloat() * smoothstep(0.14f, 0.30f, mLum)
-                r = (r + 0.008f * midBell).coerceIn(0f, 1f)
-                g = (g + 0.003f * midBell).coerceIn(0f, 1f)
-                b = (b - 0.005f * midBell).coerceIn(0f, 1f)
+                val shadowMask = 1f - smoothstep(0.05f, 0.34f, mLum)
+                val dMid = mLum - 0.52f
+                val midBell = exp((-(dMid * dMid) / 0.11f).toDouble()).toFloat() * smoothstep(0.14f, 0.32f, mLum)
+                val highMask = smoothstep(0.66f, 0.94f, mLum)
+
+                r = (r + SHADOW_COOL_R * shadowMask + MID_WARM_R * midBell + HIGH_CREAM_R * highMask).coerceIn(0f, 1f)
+                g = (g + SHADOW_COOL_G * shadowMask + MID_WARM_G * midBell + HIGH_CREAM_G * highMask).coerceIn(0f, 1f)
+                b = (b + SHADOW_COOL_B * shadowMask + MID_WARM_B * midBell + HIGH_CREAM_B * highMask).coerceIn(0f, 1f)
 
                 // Optional flash & gel
                 val uvx = x * invW
@@ -475,16 +558,19 @@ object Portra67Tone {
                     }
                 }
 
-                // Minimal vignette (0.08 toward matte charcoal)
-                val vig = smoothstep(0.48f, 0.96f, hypot(dx, dy)) * VIGNETTE_STRENGTH
-                r = r + (0.050f - r) * vig
-                g = g + (0.049f - g) * vig
-                b = b + (0.048f - b) * vig
+                // Minimal vignette (0.07 toward dark matte charcoal)
+                val vig = smoothstep(0.50f, 0.96f, hypot(dx, dy)) * VIGNETTE_STRENGTH
+                r = r + (0.034f - r) * vig
+                g = g + (0.034f - g) * vig
+                b = b + (0.035f - b) * vig
 
-                // Ultra-fine analog luminance grain concentrated in midtones (0.034)
+                // Velvety ultra-fine 6x7 luminance grain (0.022), faded gently in bright highlights
                 val gLum = 0.299f * r + 0.587f * g + 0.114f * b
-                val midGrainWeight = 4f * gLum * (1f - gLum)
-                val n = (nextUnitFloat() + nextUnitFloat() - 1f) * GRAIN_AMOUNT * midGrainWeight
+                val hiFade = 1f - smoothstep(0.68f, 0.95f, gLum)
+                val grainWeight = (0.42f + 0.58f * (4f * gLum * (1f - gLum))) * (0.35f + 0.65f * hiFade)
+                val g1 = softGrain(fx * 0.78f, fy * 0.78f, seedInt)
+                val g2 = softGrain(fx * 1.05f + 19f, fy * 1.05f + 37f, seedInt + 11)
+                val n = ((g1 * 0.72f + g2 * 0.28f) - 0.5f) * 2f * GRAIN_AMOUNT * grainWeight
 
                 val outR = ((r + n).coerceIn(0f, 1f) * 255f).toInt()
                 val outG = ((g + n).coerceIn(0f, 1f) * 255f).toInt()

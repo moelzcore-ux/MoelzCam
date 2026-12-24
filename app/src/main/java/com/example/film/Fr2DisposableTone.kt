@@ -16,66 +16,67 @@ import kotlin.math.pow
  * Shared between the real-time AGSL PreviewView shader (API 33+, Samsung Galaxy S25 Ultra)
  * and the CPU still-export pipeline so live preview and full-bleed 3:2 exported photos match.
  *
- * Sweet-spot analog disposable print calibration (matte, rich, never foggy/washed-out):
- * - Light global plastic-lens softness (~1.05px radius @ 30% blend; gentle edge softening) with clear subjects
- * - Tightened warm-cream halation/bloom on bright bulbs & flames (`smoothstep(0.68, 0.95, lum)`, 0.19 intensity)
- * - Balanced soft S-curve contrast (0.98), deep-charcoal lifted blacks (0.032) with thin cool-slate tint, clean white point (0.970)
- * - Alive analog saturation (0.97) with warm red-orange shift (eliminates magenta/pinkish red cast)
- * - Fine organic spatially-filtered monochrome ISO 800 grain (0.050)
- * - Preserved disposable corner vignette (0.29 normal / 0.39 flash) and xenon flash center falloff
+ * General daylight & night calibration:
+ * - Deep matte cool cyan-teal charcoal shadows (black lift 0.022, shadow tint -0.016/+0.004/+0.020 on lum < 0.42)
+ * - Punchy dimensional S-curve contrast (1.06) and clean white point (0.980) with subtle warm roll-off (> 0.72)
+ * - Natural crisp center (~0.70px @ 12% blend; mild edge softness past radius 0.65) with zero digital sharpening
+ * - Strict light-source-only warm halation/bloom (`smoothstep(0.76, 0.96, lum)`, 0.12 intensity)
+ * - Lively analog color (1.06 global sat), warm pop reds (+0.018 R / -0.014 B), deep natural greens
+ * - Fine clean monochrome ISO 800 grain (0.030) with subtle lateral CA (±0.0020 * dist^2)
+ * - Corner vignette (0.23 normal / 0.35 flash) and preserved xenon flash center falloff
  */
 object Fr2DisposableTone {
-    // 1. Deep Charcoal Shadows & Balanced Soft S-Curve Contrast
-    const val CONTRAST = 0.98f                   // 0.96f - 1.00f dimensional matte contrast
-    const val S_CURVE_BLEND = 0.22f              // gentle midtone dimension without harshness
-    const val BLACK_LIFT = 0.032f                // 0.028f - 0.038f deep charcoal black floor
-    const val WHITE_POINT = 0.970f               // 0.96f - 0.98f clean lively white point
-    const val WHITE_R = 0.974f
-    const val WHITE_G = 0.970f
-    const val WHITE_B = 0.958f
-    const val SHADOW_COOL_R = -0.004f            // subtle cool-slate/teal shadow tint (lum < 0.40)
-    const val SHADOW_COOL_G = 0.006f
-    const val SHADOW_COOL_B = 0.012f
-    const val SHADOW_MASK_HIGH = 0.40f
+    // 1. Contrast & Black Point (Zero Gray Haze, Deep Cool Charcoal Matte)
+    const val CONTRAST = 1.06f                   // 1.04f - 1.08f dimensional S-curve contrast
+    const val S_CURVE_BLEND = 0.24f              // crisp midtone dimension (wood, fur, metal, skin)
+    const val BLACK_LIFT = 0.022f                // 0.018f - 0.026f subtle matte analog floor
+    const val WHITE_POINT = 0.980f               // clean bright daylight/specular white point
+    const val WHITE_R = 0.982f
+    const val WHITE_G = 0.980f
+    const val WHITE_B = 0.974f
+    const val SHADOW_COOL_R = -0.016f            // cool cyan-teal charcoal cast (lum < 0.42)
+    const val SHADOW_COOL_G = 0.004f
+    const val SHADOW_COOL_B = 0.020f
+    const val SHADOW_MASK_HIGH = 0.42f
 
-    const val HIGHLIGHT_ROLLOFF_START = 0.72f    // clean highlight roll-off (non-flash)
-    const val FLASH_HIGHLIGHT_START = 0.76f      // flash warm-crisp skin highlight knee
-    const val HIGHLIGHT_WARM_R = 0.012f          // subtle warm cream highlight cast (lum > 0.70)
-    const val HIGHLIGHT_WARM_G = 0.007f
-    const val HIGHLIGHT_WARM_B = -0.010f
-    const val HIGHLIGHT_MASK_LOW = 0.70f
+    const val HIGHLIGHT_ROLLOFF_START = 0.72f    // subtle warm highlight roll-off (non-flash)
+    const val FLASH_HIGHLIGHT_START = 0.76f      // flash skin highlight knee
+    const val HIGHLIGHT_WARM_R = 0.008f          // very thin warm cream highlight cast (lum > 0.72)
+    const val HIGHLIGHT_WARM_G = 0.004f
+    const val HIGHLIGHT_WARM_B = -0.007f
+    const val HIGHLIGHT_MASK_LOW = 0.72f
 
-    // 2. Alive Analog Color Palette (Warm Red-Orange, No Magenta Cast)
-    const val GLOBAL_SATURATION = 0.97f          // 0.94f - 1.00f vivid yet analog
-    const val RED_WARM_R_ADD = 0.022f            // shifts red-magenta -> warm red/coral-orange
-    const val RED_WARM_G_ADD = 0.010f
-    const val RED_WARM_B_SUB = 0.024f
-    const val PEAK_BLUE_SAT_CAP = 0.08f          // gently tames extreme digital blue peaks
-    const val PEAK_GREEN_SAT_CAP = 0.10f         // gently tames extreme neon green peaks
+    // 2. Color Calibration (Punchy Natural ISO 800)
+    const val GLOBAL_SATURATION = 1.06f          // 1.04f - 1.08f clean vivid analog color
+    const val RED_WARM_R_ADD = 0.018f            // warm pop red
+    const val RED_WARM_B_SUB = 0.014f
+    const val GREEN_DEEP_SAT_BOOST = 0.06f       // keeps foliage deep & natural, never gray-pale
+    const val GREEN_DEEP_LUMA_DROP = 0.035f
 
-    // 3. Light Plastic Lens Optics (Clear Subject, Controlled Halation, Zero Sharpening)
-    const val GLOBAL_BLUR_RADIUS_PX = 1.05f      // 0.9px - 1.2px light optical softness
-    const val EDGE_BLUR_RADIUS_PX = 1.85f        // mild corner plastic-lens falloff
-    const val GLOBAL_BLUR_MIX = 0.30f            // 25% - 35% blend so faces/subjects stay clear
-    const val EDGE_BLUR_MIX = 0.62f              // gentle edge softening without muddying frame
-    const val CA_STRENGTH = 0.0025f              // subtle lateral CA (Red out / Blue in)
-    const val BLOOM_THRESHOLD_LOW = 0.68f        // smoothstep(0.68, 0.95, lum)
-    const val BLOOM_THRESHOLD_HIGH = 0.95f
-    const val BLOOM_INTENSITY = 0.19f            // 0.16f - 0.22f warm-cream bulb/flame glow
-    const val VIGNETTE_NORMAL = 0.29f            // 0.26f - 0.32f non-flash corner vignette
-    const val VIGNETTE_FLASH = 0.39f             // 0.36f - 0.42f flash active vignette
+    // 3. Natural Lens Optics & Controlled Highlight Bloom (Zero Sharpening)
+    const val GLOBAL_BLUR_RADIUS_PX = 0.70f      // 0.6px - 0.8px ultra-light softness
+    const val EDGE_BLUR_RADIUS_PX = 1.35f        // mild plastic-lens edge softness (> 0.65)
+    const val GLOBAL_BLUR_MIX = 0.12f            // 10% - 15% blend so central subject stays sharp
+    const val EDGE_BLUR_MIX = 0.34f              // gentle edge falloff without mushiness
+    const val EDGE_SOFTNESS_START = 0.65f        // edge ramp starts outside central subject zone
+    const val CA_STRENGTH = 0.0020f              // subtle lateral CA (±0.0020 * dist^2)
+    const val BLOOM_THRESHOLD_LOW = 0.76f        // strict strong-light threshold smoothstep(0.76, 0.96, lum)
+    const val BLOOM_THRESHOLD_HIGH = 0.96f
+    const val BLOOM_INTENSITY = 0.12f            // 0.10f - 0.14f light warm-cream glow
+    const val VIGNETTE_NORMAL = 0.23f            // 0.20f - 0.26f non-flash corner vignette
+    const val VIGNETTE_FLASH = 0.35f             // 0.32f - 0.38f flash active vignette
 
     // 4. Xenon Disposable Flash Character
     const val FLASH_CENTER_LIFT = 0.08f          // on-axis center-lower radial light boost
     const val FLASH_CENTER_Y = 0.56f             // slightly below frame center
-    const val FLASH_BLOOM_BOOST = 0.03f          // gentle extra halation when flash fires (total 0.22)
+    const val FLASH_BLOOM_BOOST = 0.02f          // slight extra halation on flash (total 0.14)
 
-    // 5. Organic Soft ISO 800 Monochrome Film Grain
-    const val GRAIN_AMOUNT = 0.050f              // 0.045f - 0.055f soft luminance grain
+    // 5. Fine Clean Monochrome ISO 800 Film Grain
+    const val GRAIN_AMOUNT = 0.030f              // 0.026f - 0.036f fine organic grain
 
     /**
      * Adreno-safe AGSL shader (zero `pow()`, strictly ascending `smoothstep`, fast tap count)
-     * implementing Funsaver Disposable 35mm ISO 800 sweet-spot grading for API 33+.
+     * implementing Funsaver Disposable 35mm ISO 800 general daylight & night grading for API 33+.
      */
     val AGSL_SHADER: String = """
         uniform shader inputShader;
@@ -90,7 +91,7 @@ object Fr2DisposableTone {
             return fract((q.x + q.y) * q.x);
         }
 
-        // Bilinearly filtered soft luminance grain (avoids sharp digital 1px speckles)
+        // Bilinearly filtered fine luminance grain (zero coarse RGB chroma speckle)
         float softGrain(float2 p) {
             float2 ip = floor(p);
             float2 fp = p - ip;
@@ -110,7 +111,7 @@ object Fr2DisposableTone {
             float2 uv = coord / safeRes;
             float2 dir = uv - float2(0.5, 0.5);
             float dist2 = dot(dir, dir);
-            float2 shiftPx = dir * (0.0025 * dist2) * safeRes;
+            float2 shiftPx = dir * (0.0020 * dist2) * safeRes;
             float r = sampleClamped(coord + shiftPx, safeRes).r;
             float g = sampleClamped(coord, safeRes).g;
             float b = sampleClamped(coord - shiftPx, safeRes).b;
@@ -149,20 +150,20 @@ object Fr2DisposableTone {
             float2 centerDelta = uv - float2(0.5, 0.5);
             float dist = length(centerDelta);
 
-            // 1. Subtle lateral chromatic aberration (Red out / Blue in)
+            // 1. Subtle lateral chromatic aberration at edges (±0.0020 * dist^2)
             float3 centerRaw = sampleClamped(fragCoord, safeRes);
             float3 caCenter = sampleLateralCA(fragCoord, safeRes);
 
-            // 2. Light global plastic-lens softness (~1.05px @ 30%, mild edge ramp to 1.85px @ 62%)
-            float edgeT = smoothstep(0.36, 0.82, dist);
-            float rBlur = mix(1.05, 1.85, edgeT) * resScale;
+            // 2. Ultra-light center softness (~0.70px @ 12%) + gentle edge falloff past radius 0.65
+            float edgeT = smoothstep(0.65, 0.96, dist);
+            float rBlur = mix(0.70, 1.35, edgeT) * resScale;
             float3 optBlur = samplePlasticBlur(fragCoord, rBlur, safeRes);
-            float blurMix = mix(0.30, 0.62, edgeT);
+            float blurMix = mix(0.12, 0.34, edgeT);
             float3 col = clamp(caCenter + (optBlur - centerRaw) * blurMix, 0.0, 1.45);
 
-            // 3. Controlled warm-cream halation/bloom on bright bulbs & flames (threshold 0.68 -> 0.95)
-            float br1 = 3.2 * resScale;
-            float br2 = 6.2 * resScale;
+            // 3. Strict strong-light-only warm-cream halation/bloom (smoothstep(0.76, 0.96, lum), 0.12)
+            float br1 = 3.0 * resScale;
+            float br2 = 5.6 * resScale;
             float3 innerBloom = (
                 sampleClamped(fragCoord + float2(br1, br1 * 0.4), safeRes) +
                 sampleClamped(fragCoord + float2(-br1, -br1 * 0.4), safeRes) +
@@ -175,11 +176,11 @@ object Fr2DisposableTone {
                 sampleClamped(fragCoord + float2(0.0, br2), safeRes) +
                 sampleClamped(fragCoord - float2(0.0, br2), safeRes)
             ) * 0.25;
-            float3 bAvg = innerBloom * 0.60 + outerBloom * 0.40;
+            float3 bAvg = innerBloom * 0.62 + outerBloom * 0.38;
             float bLum = dot(bAvg, float3(0.299, 0.587, 0.114));
-            float bloomMask = smoothstep(0.68, 0.95, bLum);
-            float bloomPower = (flashActive > 0.5) ? (0.19 + 0.03) : 0.19;
-            float3 warmBloom = bAvg * float3(1.05, 0.99, 0.88);
+            float bloomMask = smoothstep(0.76, 0.96, bLum);
+            float bloomPower = (flashActive > 0.5) ? (0.12 + 0.02) : 0.12;
+            float3 warmBloom = bAvg * float3(1.04, 0.99, 0.90);
             col = clamp(col + warmBloom * (bloomMask * bloomPower), 0.0, 1.45);
 
             // 4. Exposure + On-axis xenon flash radial lift (+0.08 center-lower)
@@ -190,88 +191,58 @@ object Fr2DisposableTone {
                 col += col * (centerLight * 0.14) + float3(0.08, 0.075, 0.068) * centerLight;
             }
 
-            // 5. Clean highlight roll-off (0.72 normal, 0.76 flash) -> lively white point 0.970
+            // 5. Clean natural highlight roll-off (0.72 normal, 0.76 flash) -> white point 0.980
             float rollStart = (flashActive > 0.5) ? 0.76 : 0.72;
-            col = highlightRollOff(col, rollStart, 0.974);
+            col = highlightRollOff(col, rollStart, 0.982);
 
-            // 6. Soft S-curve contrast (0.98) mapped cleanly onto deep charcoal black (0.032)
-            //    and clean white point (0.974, 0.970, 0.958) without foggy washout
+            // 6. Dimensional S-curve contrast (1.06) + ultra-thin matte black lift (0.022) + white 0.980
             float3 sCurve = col * col * (3.0 - 2.0 * col);
-            float3 curved = mix(col, sCurve, 0.22);
-            curved = clamp((curved - 0.5) * 0.98 + 0.5, 0.0, 1.0);
-            float3 tNorm = clamp((curved - 0.01) / 0.98, 0.0, 1.0);
-            float3 c = mix(float3(0.032, 0.033, 0.035), float3(0.974, 0.970, 0.958), tNorm);
+            float3 curved = mix(col, sCurve, 0.24);
+            curved = clamp((curved - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+            float3 c = mix(float3(0.022, 0.023, 0.025), float3(0.982, 0.980, 0.974), curved);
 
-            // 7. Alive analog global saturation (0.97)
+            // 7. Punchy natural ISO 800 global saturation (1.06)
             float gSatLum = dot(c, float3(0.299, 0.587, 0.114));
-            c = clamp(float3(gSatLum) + (c - float3(gSatLum)) * 0.97, 0.0, 0.98);
+            c = clamp(float3(gSatLum) + (c - float3(gSatLum)) * 1.06, 0.0, 0.99);
 
-            // 8. Warm red-orange shift for red-dominant pixels (eliminates pinkish/magenta cast)
+            // 8. Warm pop reds (+0.018 R, -0.014 B) & deep natural greens (never pale/gray)
             float redDom = max(c.r - max(c.g, c.b), 0.0);
-            float redMask = smoothstep(0.02, 0.22, redDom);
+            float redMask = smoothstep(0.03, 0.26, redDom);
             if (redMask > 0.001) {
-                c.r = clamp(c.r + 0.022 * redMask, 0.0, 0.98);
-                c.g = clamp(c.g + 0.010 * redMask, 0.0, 0.98);
-                c.b = clamp(c.b - 0.024 * redMask, 0.0, 0.98);
+                c.r = clamp(c.r + 0.018 * redMask, 0.0, 0.99);
+                c.b = clamp(c.b - 0.014 * redMask, 0.0, 0.99);
             }
 
-            // 9. Gentle peak capping on neon greens & blues while keeping colors alive
-            float maxC = max(c.r, max(c.g, c.b));
-            float minC = min(c.r, min(c.g, c.b));
-            float d = maxC - minC;
-            if (d > 0.005) {
-                float l = 0.5 * (maxC + minC);
-                float denom = (l > 0.5) ? max(2.0 - maxC - minC, 0.001) : max(maxC + minC, 0.001);
-                float s = d / denom;
-                float h = 0.0;
-                if (maxC == c.r) {
-                    h = ((c.g - c.b) / d + ((c.g < c.b) ? 6.0 : 0.0)) * 60.0;
-                } else if (maxC == c.g) {
-                    h = ((c.b - c.r) / d + 2.0) * 60.0;
-                } else {
-                    h = ((c.r - c.g) / d + 4.0) * 60.0;
-                }
-
-                float satTrim = 1.0;
-
-                float greenMask = smoothstep(68.0, 94.0, h) * (1.0 - smoothstep(148.0, 174.0, h)) * smoothstep(0.16, 0.40, s);
-                if (greenMask > 0.001) {
-                    c.r -= 0.010 * greenMask;
-                    c.b += 0.012 * greenMask;
-                    satTrim -= 0.10 * greenMask * smoothstep(0.28, 0.68, s);
-                }
-
-                float blueMask = smoothstep(186.0, 214.0, h) * (1.0 - smoothstep(254.0, 282.0, h)) * smoothstep(0.18, 0.42, s);
-                if (blueMask > 0.001) {
-                    c.g += 0.008 * blueMask;
-                    satTrim -= 0.08 * blueMask * smoothstep(0.32, 0.72, s);
-                }
-
-                float cLum = dot(c, float3(0.299, 0.587, 0.114));
-                c = clamp(float3(cLum) + (c - float3(cLum)) * max(satTrim, 0.78), 0.0, 0.98);
+            float greenDom = max(c.g - max(c.r, c.b), 0.0);
+            float greenMask = smoothstep(0.015, 0.14, greenDom);
+            if (greenMask > 0.001) {
+                float grLum = dot(c, float3(0.299, 0.587, 0.114));
+                c = float3(grLum) + (c - float3(grLum)) * (1.0 + 0.06 * greenMask);
+                c *= (1.0 - 0.035 * greenMask * (1.0 - smoothstep(0.55, 0.85, grLum)));
+                c = clamp(c, 0.0, 0.99);
             }
 
-            // 10. Thin cool-slate/teal shadow tint (lum < 0.40) & subtle warm highlight cast (lum > 0.70)
+            // 9. Cool cyan-teal charcoal shadows (lum < 0.42) & very thin warm highlight cast (lum > 0.72)
             float lum = dot(c, float3(0.299, 0.587, 0.114));
-            float shadowMask = 1.0 - smoothstep(0.04, 0.40, lum);
-            c += float3(-0.004, 0.006, 0.012) * shadowMask;
+            float shadowMask = 1.0 - smoothstep(0.04, 0.42, lum);
+            c = clamp(c + float3(-0.016, 0.004, 0.020) * shadowMask, 0.0, 1.0);
 
-            float highMask = smoothstep(0.70, 0.94, lum);
+            float highMask = smoothstep(0.72, 0.94, lum);
             float warmHScale = (flashActive > 0.5) ? 1.15 : 1.0;
-            c += float3(0.012, 0.007, -0.010) * (highMask * warmHScale);
+            c = clamp(c + float3(0.008, 0.004, -0.007) * (highMask * warmHScale), 0.0, 1.0);
 
-            // 11. Signature Funsaver corner vignette (0.29 normal / 0.39 flash) into deep charcoal slate
-            float vigStrength = (flashActive > 0.5) ? 0.39 : 0.29;
-            float vig = smoothstep(0.32, 0.92, dist) * vigStrength;
-            c = mix(c, float3(0.028, 0.032, 0.038), vig);
+            // 10. Signature Funsaver corner vignette (0.23 normal / 0.35 flash) into cool charcoal
+            float vigStrength = (flashActive > 0.5) ? 0.35 : 0.23;
+            float vig = smoothstep(0.36, 0.95, dist) * vigStrength;
+            c = mix(c, float3(0.018, 0.024, 0.032), vig);
 
-            // 12. Organic soft spatially-filtered monochrome ISO 800 grain (0.050)
+            // 11. Fine clean spatially-filtered monochrome ISO 800 grain (0.030)
             float gLum = dot(c, float3(0.299, 0.587, 0.114));
-            float hiFade = 1.0 - smoothstep(0.70, 0.96, gLum);
-            float grainWeight = (0.56 + 0.44 * (4.0 * gLum * (1.0 - gLum))) * (0.45 + 0.55 * hiFade);
-            float g1 = softGrain(fragCoord * 0.72);
-            float g2 = softGrain(fragCoord * 0.96 + float2(19.0, 37.0));
-            float n = ((g1 * 0.72 + g2 * 0.28) - 0.5) * 2.0 * 0.050 * grainWeight;
+            float hiFade = 1.0 - smoothstep(0.68, 0.94, gLum);
+            float grainWeight = (0.48 + 0.52 * (4.0 * gLum * (1.0 - gLum))) * (0.35 + 0.65 * hiFade);
+            float g1 = softGrain(fragCoord * 0.78);
+            float g2 = softGrain(fragCoord * 1.06 + float2(19.0, 37.0));
+            float n = ((g1 * 0.70 + g2 * 0.30) - 0.5) * 2.0 * 0.030 * grainWeight;
             c += float3(n, n, n);
 
             return half4(clamp(c, 0.0, 1.0), 1.0);
@@ -399,14 +370,14 @@ object Fr2DisposableTone {
 
     /**
      * Exact CPU pipeline counterpart to [AGSL_SHADER] for Camera "Funsaver" 3:2 full-bleed export:
-     * 1. Subtle lateral chromatic aberration (Red out +0.0025*dist^2 / Blue in -0.0025*dist^2)
-     * 2. Light global plastic lens softness (~1.05px @ 30%, mild edge ramp ~1.85px @ 62%)
-     * 3. Controlled warm-cream halation/bloom (`smoothstep(0.68, 0.95, lum)`, 0.19)
+     * 1. Subtle lateral CA (±0.0020 * dist^2) at frame edges
+     * 2. Ultra-light center softness (~0.70px @ 12%) + gentle edge falloff (> 0.65)
+     * 3. Strict strong-light-only warm-cream halation/bloom (`smoothstep(0.76, 0.96, lum)`, 0.12)
      * 4. On-axis xenon flash radial lift (+0.08 center-lower) when flash is enabled
-     * 5. Clean roll-off (0.72 / 0.76 flash) -> soft S-curve (0.98), deep charcoal black (0.032), clean white (0.970)
-     * 6. Alive global saturation (0.97) + warm red-orange shift (removes magenta/pinkish red)
-     * 7. Thin cool-slate/teal shadows (lum < 0.40) + subtle warm highlight cast (lum > 0.70)
-     * 8. Corner vignette (0.29 normal / 0.39 flash) + soft filtered monochrome ISO 800 grain (0.050)
+     * 5. Clean highlight roll-off (0.72 / 0.76 flash) -> S-curve (1.06), matte black lift (0.022), white (0.980)
+     * 6. Punchy natural saturation (1.06), warm pop reds (+0.018 R, -0.014 B), deep natural greens
+     * 7. Cool cyan-teal charcoal shadows (lum < 0.42) + thin warm highlight cast (lum > 0.72)
+     * 8. Corner vignette (0.23 normal / 0.35 flash) + fine filtered monochrome ISO 800 grain (0.030)
      */
     fun applyFullPipeline(
         src: Bitmap,
@@ -427,7 +398,7 @@ object Fr2DisposableTone {
         val srcPx = IntArray(w * h)
         src.getPixels(srcPx, 0, w, 0, 0, w, h)
 
-        // Pass 1: Subtle lateral chromatic aberration (Red outward, Blue inward)
+        // Pass 1: Subtle lateral chromatic aberration (±0.0020 * dist^2)
         val caPx = IntArray(w * h)
         for (y in 0 until h) {
             val row = y * w
@@ -449,13 +420,13 @@ object Fr2DisposableTone {
             }
         }
 
-        // Pass 2: Light global blur + controlled bloom + deep charcoal soft S-curve + warm red shift + grain
+        // Pass 2: Crisp-natural softness + strict light-source bloom + deep cyan-teal charcoal curve + fine grain
         val evMul = 2f.pow(evStep * 0.45f)
         val vigStrength = if (isFlashShot) VIGNETTE_FLASH else VIGNETTE_NORMAL
         val rollStart = if (isFlashShot) FLASH_HIGHLIGHT_START else HIGHLIGHT_ROLLOFF_START
         val bloomPower = if (isFlashShot) BLOOM_INTENSITY + FLASH_BLOOM_BOOST else BLOOM_INTENSITY
-        val br1 = 3.2f * resScale
-        val br2 = 6.2f * resScale
+        val br1 = 3.0f * resScale
+        val br2 = 5.6f * resScale
         val seedInt = (seed xor 0x2F2F800L).toInt()
         val gelColor = colorFlashGel.color
         val tmp = FloatArray(3)
@@ -479,7 +450,7 @@ object Fr2DisposableTone {
                 val origG = ((c00 shr 8) and 0xFF).toFloat()
                 val origB = (c00 and 0xFF).toFloat()
 
-                val edgeT = smoothstep(0.36f, 0.82f, dist)
+                val edgeT = smoothstep(EDGE_SOFTNESS_START, 0.96f, dist)
                 val rBlur = (GLOBAL_BLUR_RADIUS_PX +
                     (EDGE_BLUR_RADIUS_PX - GLOBAL_BLUR_RADIUS_PX) * edgeT) * resScale
                 val dBlur = rBlur * 0.7071f
@@ -511,7 +482,7 @@ object Fr2DisposableTone {
                 var g = (origG + (bg - origG) * blurMix) / 255f
                 var b = (origB + (bb - origB) * blurMix) / 255f
 
-                // Controlled warm-cream halation/bloom (threshold 0.68 -> 0.95)
+                // Strict strong-light-only warm-cream halation/bloom (0.76 -> 0.96 @ 0.12)
                 var inR = 0f; var inG = 0f; var inB = 0f
                 val br1y = br1 * 0.4f
                 sampleBilinearRgb(caPx, w, h, fx + br1, fy + br1y, tmp)
@@ -535,14 +506,14 @@ object Fr2DisposableTone {
                 outBR += tmp[0]; outBG += tmp[1]; outBB += tmp[2]
                 outBR /= 1020f; outBG /= 1020f; outBB /= 1020f
 
-                val bAvgR = inR * 0.60f + outBR * 0.40f
-                val bAvgG = inG * 0.60f + outBG * 0.40f
-                val bAvgB = inB * 0.60f + outBB * 0.40f
+                val bAvgR = inR * 0.62f + outBR * 0.38f
+                val bAvgG = inG * 0.62f + outBG * 0.38f
+                val bAvgB = inB * 0.62f + outBB * 0.38f
                 val bLum = 0.299f * bAvgR + 0.587f * bAvgG + 0.114f * bAvgB
                 val bloomMask = smoothstep(BLOOM_THRESHOLD_LOW, BLOOM_THRESHOLD_HIGH, bLum)
-                r = (r + bAvgR * 1.05f * bloomMask * bloomPower).coerceIn(0f, 1.45f)
+                r = (r + bAvgR * 1.04f * bloomMask * bloomPower).coerceIn(0f, 1.45f)
                 g = (g + bAvgG * 0.99f * bloomMask * bloomPower).coerceIn(0f, 1.45f)
-                b = (b + bAvgB * 0.88f * bloomMask * bloomPower).coerceIn(0f, 1.45f)
+                b = (b + bAvgB * 0.90f * bloomMask * bloomPower).coerceIn(0f, 1.45f)
 
                 // Exposure + On-axis xenon flash center-lower lift (+0.08)
                 r = (r * evMul).coerceIn(0f, 1.45f)
@@ -556,7 +527,7 @@ object Fr2DisposableTone {
                     b += b * (centerLight * 0.14f) + (FLASH_CENTER_LIFT - 0.012f) * centerLight
                 }
 
-                // Clean highlight roll-off (0.72 normal, 0.76 flash) -> lively white point 0.970
+                // Clean natural highlight roll-off (0.72 normal, 0.76 flash) -> white point 0.980
                 val inLum = 0.299f * r + 0.587f * g + 0.114f * b
                 if (inLum > rollStart) {
                     val head = max(WHITE_R - rollStart, 0.04f)
@@ -569,88 +540,56 @@ object Fr2DisposableTone {
                 g = g.coerceIn(0f, WHITE_R)
                 b = b.coerceIn(0f, WHITE_R)
 
-                // Soft S-curve contrast (0.98) mapped cleanly onto deep charcoal black (0.032)
-                // and clean white point (0.974, 0.970, 0.958)
+                // Dimensional S-curve contrast (1.06) + ultra-thin matte black lift (0.022) + white 0.980
                 val sr = r + (r * r * (3f - 2f * r) - r) * S_CURVE_BLEND
                 val sg = g + (g * g * (3f - 2f * g) - g) * S_CURVE_BLEND
                 val sb = b + (b * b * (3f - 2f * b) - b) * S_CURVE_BLEND
                 val cr = ((sr - 0.5f) * CONTRAST + 0.5f).coerceIn(0f, 1f)
                 val cg = ((sg - 0.5f) * CONTRAST + 0.5f).coerceIn(0f, 1f)
                 val cb = ((sb - 0.5f) * CONTRAST + 0.5f).coerceIn(0f, 1f)
-                val tr = ((cr - 0.01f) / CONTRAST).coerceIn(0f, 1f)
-                val tg = ((cg - 0.01f) / CONTRAST).coerceIn(0f, 1f)
-                val tb = ((cb - 0.01f) / CONTRAST).coerceIn(0f, 1f)
 
-                r = BLACK_LIFT + (WHITE_R - BLACK_LIFT) * tr
-                g = (BLACK_LIFT + 0.001f) + (WHITE_G - (BLACK_LIFT + 0.001f)) * tg
-                b = (BLACK_LIFT + 0.003f) + (WHITE_B - (BLACK_LIFT + 0.003f)) * tb
+                r = BLACK_LIFT + (WHITE_R - BLACK_LIFT) * cr
+                g = (BLACK_LIFT + 0.001f) + (WHITE_G - (BLACK_LIFT + 0.001f)) * cg
+                b = (BLACK_LIFT + 0.003f) + (WHITE_B - (BLACK_LIFT + 0.003f)) * cb
 
-                // Alive analog global saturation (0.97)
+                // Punchy natural ISO 800 global saturation (1.06)
                 val gSatLum = 0.299f * r + 0.587f * g + 0.114f * b
-                r = (gSatLum + (r - gSatLum) * GLOBAL_SATURATION).coerceIn(0f, 0.98f)
-                g = (gSatLum + (g - gSatLum) * GLOBAL_SATURATION).coerceIn(0f, 0.98f)
-                b = (gSatLum + (b - gSatLum) * GLOBAL_SATURATION).coerceIn(0f, 0.98f)
+                r = (gSatLum + (r - gSatLum) * GLOBAL_SATURATION).coerceIn(0f, 0.99f)
+                g = (gSatLum + (g - gSatLum) * GLOBAL_SATURATION).coerceIn(0f, 0.99f)
+                b = (gSatLum + (b - gSatLum) * GLOBAL_SATURATION).coerceIn(0f, 0.99f)
 
-                // Warm red-orange shift for red-dominant pixels (eliminates pinkish/magenta cast)
+                // Warm pop reds (+0.018 R, -0.014 B)
                 val redDom = max(r - max(g, b), 0f)
-                val redMask = smoothstep(0.02f, 0.22f, redDom)
+                val redMask = smoothstep(0.03f, 0.26f, redDom)
                 if (redMask > 0.001f) {
-                    r = (r + RED_WARM_R_ADD * redMask).coerceIn(0f, 0.98f)
-                    g = (g + RED_WARM_G_ADD * redMask).coerceIn(0f, 0.98f)
-                    b = (b - RED_WARM_B_SUB * redMask).coerceIn(0f, 0.98f)
+                    r = (r + RED_WARM_R_ADD * redMask).coerceIn(0f, 0.99f)
+                    b = (b - RED_WARM_B_SUB * redMask).coerceIn(0f, 0.99f)
                 }
 
-                // Gentle peak capping on neon greens & blues while keeping colors alive
-                val maxC = max(r, max(g, b))
-                val minC = min(r, min(g, b))
-                val d = maxC - minC
-                if (d > 0.005f) {
-                    val l = 0.5f * (maxC + minC)
-                    val denom = if (l > 0.5f) max(2f - maxC - minC, 0.001f) else max(maxC + minC, 0.001f)
-                    val s = d / denom
-                    val hDeg = when {
-                        maxC == r -> ((g - b) / d + (if (g < b) 6f else 0f)) * 60f
-                        maxC == g -> ((b - r) / d + 2f) * 60f
-                        else -> ((r - g) / d + 4f) * 60f
-                    }
-
-                    var satTrim = 1.0f
-                    val greenMask = smoothstep(68f, 94f, hDeg) *
-                        (1f - smoothstep(148f, 174f, hDeg)) *
-                        smoothstep(0.16f, 0.40f, s)
-                    if (greenMask > 0.001f) {
-                        r -= 0.010f * greenMask
-                        b += 0.012f * greenMask
-                        satTrim -= PEAK_GREEN_SAT_CAP * greenMask * smoothstep(0.28f, 0.68f, s)
-                    }
-
-                    val blueMask = smoothstep(186f, 214f, hDeg) *
-                        (1f - smoothstep(254f, 282f, hDeg)) *
-                        smoothstep(0.18f, 0.42f, s)
-                    if (blueMask > 0.001f) {
-                        g += 0.008f * blueMask
-                        satTrim -= PEAK_BLUE_SAT_CAP * blueMask * smoothstep(0.32f, 0.72f, s)
-                    }
-
-                    val clampedTrim = max(satTrim, 0.78f)
-                    val cLum = 0.299f * r + 0.587f * g + 0.114f * b
-                    r = (cLum + (r - cLum) * clampedTrim).coerceIn(0f, 0.98f)
-                    g = (cLum + (g - cLum) * clampedTrim).coerceIn(0f, 0.98f)
-                    b = (cLum + (b - cLum) * clampedTrim).coerceIn(0f, 0.98f)
+                // Deep natural greens (keeps foliage rich, never washed-out gray)
+                val greenDom = max(g - max(r, b), 0f)
+                val greenMask = smoothstep(0.015f, 0.14f, greenDom)
+                if (greenMask > 0.001f) {
+                    val grLum = 0.299f * r + 0.587f * g + 0.114f * b
+                    val gSatMul = 1f + GREEN_DEEP_SAT_BOOST * greenMask
+                    val depthMul = 1f - GREEN_DEEP_LUMA_DROP * greenMask * (1f - smoothstep(0.55f, 0.85f, grLum))
+                    r = ((grLum + (r - grLum) * gSatMul) * depthMul).coerceIn(0f, 0.99f)
+                    g = ((grLum + (g - grLum) * gSatMul) * depthMul).coerceIn(0f, 0.99f)
+                    b = ((grLum + (b - grLum) * gSatMul) * depthMul).coerceIn(0f, 0.99f)
                 }
 
-                // Thin cool-slate/teal shadow tint (lum < 0.40) & subtle warm highlight cast (lum > 0.70)
+                // Cool cyan-teal charcoal shadows (lum < 0.42) & very thin warm highlight cast (lum > 0.72)
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
                 val shadowMask = 1f - smoothstep(0.04f, SHADOW_MASK_HIGH, lum)
-                r += SHADOW_COOL_R * shadowMask
-                g += SHADOW_COOL_G * shadowMask
-                b += SHADOW_COOL_B * shadowMask
+                r = (r + SHADOW_COOL_R * shadowMask).coerceIn(0f, 1f)
+                g = (g + SHADOW_COOL_G * shadowMask).coerceIn(0f, 1f)
+                b = (b + SHADOW_COOL_B * shadowMask).coerceIn(0f, 1f)
 
                 val highMask = smoothstep(HIGHLIGHT_MASK_LOW, 0.94f, lum)
                 val warmHScale = if (isFlashShot) 1.15f else 1.0f
-                r += HIGHLIGHT_WARM_R * highMask * warmHScale
-                g += HIGHLIGHT_WARM_G * highMask * warmHScale
-                b += HIGHLIGHT_WARM_B * highMask * warmHScale
+                r = (r + HIGHLIGHT_WARM_R * highMask * warmHScale).coerceIn(0f, 1f)
+                g = (g + HIGHLIGHT_WARM_G * highMask * warmHScale).coerceIn(0f, 1f)
+                b = (b + HIGHLIGHT_WARM_B * highMask * warmHScale).coerceIn(0f, 1f)
 
                 if (gelColor != null) {
                     val gm = 0.20f
@@ -659,19 +598,19 @@ object Fr2DisposableTone {
                     b = b * (1f - gm) + gelColor.blue * gm
                 }
 
-                // Corner vignette (0.29 normal / 0.39 flash) into deep charcoal slate
-                val vig = smoothstep(0.32f, 0.92f, dist) * vigStrength
-                r += (0.028f - r) * vig
-                g += (0.032f - g) * vig
-                b += (0.038f - b) * vig
+                // Corner vignette (0.23 normal / 0.35 flash) into cool charcoal
+                val vig = smoothstep(0.36f, 0.95f, dist) * vigStrength
+                r += (0.018f - r) * vig
+                g += (0.024f - g) * vig
+                b += (0.032f - b) * vig
 
-                // Organic soft spatially-filtered monochrome ISO 800 grain (0.050)
+                // Fine clean spatially-filtered monochrome ISO 800 grain (0.030)
                 val gLum = 0.299f * r + 0.587f * g + 0.114f * b
-                val hiFade = 1f - smoothstep(0.70f, 0.96f, gLum)
-                val grainWeight = (0.56f + 0.44f * (4f * gLum * (1f - gLum))) * (0.45f + 0.55f * hiFade)
-                val g1 = softGrain(fx * 0.72f, fy * 0.72f, seedInt)
-                val g2 = softGrain(fx * 0.96f + 19f, fy * 0.96f + 37f, seedInt + 11)
-                val n = ((g1 * 0.72f + g2 * 0.28f) - 0.5f) * 2f * GRAIN_AMOUNT * grainWeight
+                val hiFade = 1f - smoothstep(0.68f, 0.94f, gLum)
+                val grainWeight = (0.48f + 0.52f * (4f * gLum * (1f - gLum))) * (0.35f + 0.65f * hiFade)
+                val g1 = softGrain(fx * 0.78f, fy * 0.78f, seedInt)
+                val g2 = softGrain(fx * 1.06f + 19f, fy * 1.06f + 37f, seedInt + 11)
+                val n = ((g1 * 0.70f + g2 * 0.30f) - 0.5f) * 2f * GRAIN_AMOUNT * grainWeight
 
                 val outR = ((r + n).coerceIn(0f, 1f) * 255f).toInt()
                 val outG = ((g + n).coerceIn(0f, 1f) * 255f).toInt()
