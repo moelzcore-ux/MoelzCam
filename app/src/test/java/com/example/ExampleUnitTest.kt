@@ -473,4 +473,13 @@ class ExampleUnitTest {
         assertTrue(com.example.film.Wide17OpticalTone.AGSL_SHADER.contains("half4 main"))
         assertFalse(com.example.film.Wide17OpticalTone.AGSL_SHADER.contains("pow("))
     }
+
+    @Test
+    fun grDSmartBokehThresholdAndConfigMatchesSpecs() {
+        assertTrue(com.example.film.GrDSmartBokehEngine.WEAK_HW_BOKEH_RATIO_THRESHOLD in 0.35f..0.60f)
+        val grD = CameraCatalog.byId("gr-d")
+        assertTrue(com.example.model.CameraControlType.PORTRAIT_MODE in grD.controls)
+        val defaultState = com.example.model.CameraControlState("gr-d")
+        assertEquals(1.0f, defaultState.zoomFactor, 0.001f)
+    }
 }

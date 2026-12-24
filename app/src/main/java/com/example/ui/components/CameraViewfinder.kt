@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader as AndroidShader
 import android.os.Build
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -268,21 +269,34 @@ fun AnalogViewfinderBox(
         val baseTag = if (controls.isSelfieFrontCamera) "front" else "back"
         val mainExecutor = ContextCompat.getMainExecutor(context)
 
+        // Strictly bind only Preview (built into LifecycleCameraController) + ImageCapture.
+        // Never bind ImageAnalysis or VideoCapture so Samsung Bokeh Extension can activate cleanly.
+        cameraController.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
+
         if (!enableBokehExtension) {
             if (lastBoundSelectorTag != baseTag) {
                 runCatching {
                     if (lastBoundSelectorTag != null) {
                         cameraController.unbind()
                     }
+                    cameraController.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
                     cameraController.cameraSelector = baseSelector
                     cameraController.bindToLifecycle(lifecycleOwner)
                     lastBoundSelectorTag = baseTag
                     bindVersion++
+                    Log.d("moelzCam_GRD", "Bound normal selector=$baseTag (enableBokehExtension=false)")
+                }.onFailure { err ->
+                    Log.e("moelzCam_GRD", "Failed binding normal selector=$baseTag: ${err.message}", err)
                 }
             }
             onBokehStateChanged?.invoke(false)
             return@LaunchedEffect
         }
+
+        Log.d(
+            "moelzCam_GRD",
+            "Requesting ExtensionMode.BOKEH for base=$baseTag zoomOverride=$zoomOverride"
+        )
 
         val bokehSelector = suspendCancellableCoroutine<CameraSelector?> { cont ->
             runCatching {
@@ -294,19 +308,28 @@ fun AnalogViewfinderBox(
                         extFuture.addListener({
                             val resolved = runCatching {
                                 val manager = extFuture.get()
-                                if (manager.isExtensionAvailable(baseSelector, ExtensionMode.BOKEH)) {
+                                val available = manager.isExtensionAvailable(baseSelector, ExtensionMode.BOKEH)
+                                Log.d(
+                                    "moelzCam_GRD",
+                                    "isExtensionAvailable(base=$baseTag, BOKEH)=$available"
+                                )
+                                if (available) {
                                     manager.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.BOKEH)
                                 } else {
                                     null
                                 }
+                            }.onFailure { err ->
+                                Log.e("moelzCam_GRD", "ExtensionsManager query error: ${err.message}", err)
                             }.getOrNull()
                             if (cont.isActive) cont.resume(resolved)
                         }, mainExecutor)
-                    }.onFailure {
+                    }.onFailure { err ->
+                        Log.e("moelzCam_GRD", "ExtensionsManager.getInstanceAsync error: ${err.message}", err)
                         if (cont.isActive) cont.resume(null)
                     }
                 }, mainExecutor)
-            }.onFailure {
+            }.onFailure { err ->
+                Log.e("moelzCam_GRD", "ProcessCameraProvider.getInstance error: ${err.message}", err)
                 if (cont.isActive) cont.resume(null)
             }
         }
@@ -319,14 +342,38 @@ fun AnalogViewfinderBox(
                     if (lastBoundSelectorTag != null) {
                         cameraController.unbind()
                     }
+                    // Ensure ONLY Preview + ImageCapture are enabled for ExtensionMode.BOKEH
+                    cameraController.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
                     cameraController.cameraSelector = bokehSelector
                     cameraController.bindToLifecycle(lifecycleOwner)
                     lastBoundSelectorTag = targetTag
                     bindVersion++
+                    Log.d("moelzCam_GRD", "bindToLifecycle SUCCESS with bokehSelector ($targetTag)")
+                    cameraController.initializationFuture.addListener({
+                        runCatching {
+                            val zs = cameraController.cameraInfo?.zoomState?.value
+                            Log.d(
+                                "moelzCam_GRD",
+                                "Bokeh initialized: zoomRatio=${zs?.zoomRatio}, min=${zs?.minZoomRatio}, max=${zs?.maxZoomRatio}"
+                            )
+                            val targetZ = if (zs != null) 1.0f.coerceIn(zs.minZoomRatio, zs.maxZoomRatio) else 1.0f
+                            val currentZoom = zoomOverride ?: 1.0f
+                            if (currentZoom < 1.0f) {
+                                cameraController.setZoomRatio(targetZ)
+                                Log.d("moelzCam_GRD", "Reset incompatible zoom $currentZoom -> $targetZ for BOKEH lens")
+                            }
+                        }
+                    }, mainExecutor)
                     true
-                }.getOrElse {
+                }.getOrElse { err ->
+                    Log.e(
+                        "moelzCam_GRD",
+                        "bindToLifecycle FAILED with bokehSelector, falling back to normal: ${err.message}",
+                        err
+                    )
                     runCatching {
                         cameraController.unbind()
+                        cameraController.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
                         cameraController.cameraSelector = baseSelector
                         cameraController.bindToLifecycle(lifecycleOwner)
                         lastBoundSelectorTag = baseTag
@@ -335,19 +382,24 @@ fun AnalogViewfinderBox(
                     false
                 }
             } else {
+                Log.d("moelzCam_GRD", "BOKEH extension unavailable on $baseTag; binding normal selector")
                 runCatching {
                     if (lastBoundSelectorTag != null) {
                         cameraController.unbind()
                     }
+                    cameraController.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
                     cameraController.cameraSelector = baseSelector
                     cameraController.bindToLifecycle(lifecycleOwner)
                     lastBoundSelectorTag = baseTag
                     bindVersion++
+                }.onFailure { err ->
+                    Log.e("moelzCam_GRD", "Fallback bindToLifecycle failed: ${err.message}", err)
                 }
                 activeBokeh = false
             }
         } else {
             activeBokeh = lastBoundSelectorTag == "${baseTag}_bokeh"
+            Log.d("moelzCam_GRD", "Keeping existing binding=$lastBoundSelectorTag (activeBokeh=$activeBokeh)")
         }
         onBokehStateChanged?.invoke(activeBokeh)
     }
@@ -372,14 +424,28 @@ fun AnalogViewfinderBox(
     )
     val effectiveDesiredZoom = if (isSmoothZoomCamera || zoomOverride != null) smoothZoomRatio else rawDesiredZoom
 
-    LaunchedEffect(effectiveDesiredZoom, hasCameraPermission, bindVersion) {
+    LaunchedEffect(effectiveDesiredZoom, hasCameraPermission, bindVersion, enableBokehExtension) {
         if (hasCameraPermission) {
             runCatching {
                 val range = cameraController.cameraInfo?.zoomState?.value
+                val bokehBound = enableBokehExtension && lastBoundSelectorTag?.endsWith("_bokeh") == true
                 val clamped = if (range != null) {
-                    effectiveDesiredZoom.coerceIn(range.minZoomRatio, range.maxZoomRatio)
-                } else effectiveDesiredZoom
+                    val safeMin = if (bokehBound) maxOf(1.0f, range.minZoomRatio) else range.minZoomRatio
+                    effectiveDesiredZoom.coerceIn(safeMin, maxOf(safeMin, range.maxZoomRatio))
+                } else {
+                    if (bokehBound) maxOf(1.0f, effectiveDesiredZoom) else effectiveDesiredZoom
+                }
                 cameraController.setZoomRatio(clamped)
+                if (enableBokehExtension || spec.id == "gr-d") {
+                    Log.d(
+                        "moelzCam_GRD",
+                        "setZoomRatio applied=$clamped (raw=$effectiveDesiredZoom, bokehBound=$bokehBound, min=${range?.minZoomRatio}, max=${range?.maxZoomRatio})"
+                    )
+                }
+            }.onFailure { err ->
+                if (enableBokehExtension || spec.id == "gr-d") {
+                    Log.e("moelzCam_GRD", "setZoomRatio failed: ${err.message}", err)
+                }
             }
         }
     }

@@ -429,14 +429,37 @@ fun CameraBodyGrD(
                             }
                         }
 
-                        // Compact BOKEH Status Pill with phosphor green dot when active
+                        // Compact BOKEH Status Pill distinguishing HW BOKEH vs SW BOKEH fallback in PORT mode
+                        val swBokehFallback = !effectiveVideoMode && controls.portraitMode && !bokehActive
+                        val pillBg = when {
+                            bokehActive -> GrChipActiveGreenBg
+                            swBokehFallback -> Color(0xFF2B2414)
+                            else -> GrRecessedBg
+                        }
+                        val pillBorder = when {
+                            bokehActive -> GrPhosphorGreen.copy(alpha = 0.85f)
+                            swBokehFallback -> Color(0xFFF5B800).copy(alpha = 0.72f)
+                            else -> GrBevelMetal
+                        }
+                        val pillDot = when {
+                            bokehActive -> GrPhosphorGreen
+                            swBokehFallback -> Color(0xFFF5B800)
+                            else -> GrTextDim.copy(alpha = 0.6f)
+                        }
+                        val pillTextColor = when {
+                            bokehActive -> GrPhosphorGreen
+                            swBokehFallback -> Color(0xFFF5C94C)
+                            else -> GrTextMuted
+                        }
+                        val pillLabel = when {
+                            bokehActive -> "HW BOKEH"
+                            swBokehFallback -> "SW BOKEH"
+                            else -> "BOKEH"
+                        }
                         Surface(
                             shape = RoundedCornerShape(5.dp),
-                            color = if (bokehActive) GrChipActiveGreenBg else GrRecessedBg,
-                            border = BorderStroke(
-                                1.dp,
-                                if (bokehActive) GrPhosphorGreen.copy(alpha = 0.85f) else GrBevelMetal
-                            ),
+                            color = pillBg,
+                            border = BorderStroke(1.dp, pillBorder),
                             modifier = Modifier.testTag("grd_bokeh_badge")
                         ) {
                             Row(
@@ -448,15 +471,15 @@ fun CameraBodyGrD(
                                     modifier = Modifier
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(if (bokehActive) GrPhosphorGreen else GrTextDim.copy(alpha = 0.6f))
+                                        .background(pillDot)
                                 )
                                 Text(
-                                    text = "BOKEH",
+                                    text = pillLabel,
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 9.sp,
-                                    fontWeight = if (bokehActive) FontWeight.Bold else FontWeight.Medium,
+                                    fontWeight = if (bokehActive || swBokehFallback) FontWeight.Bold else FontWeight.Medium,
                                     letterSpacing = 0.6.sp,
-                                    color = if (bokehActive) GrPhosphorGreen else GrTextMuted
+                                    color = pillTextColor
                                 )
                             }
                         }

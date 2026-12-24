@@ -317,6 +317,13 @@ fun CameraShootingScreen(
             !isBasicVideoMode &&
             !controls.isSelfieFrontCamera
 
+        LaunchedEffect(enableGrDBokeh) {
+            if (enableGrDBokeh && grDLiveZoom < 1.0f) {
+                grDLiveZoom = 1.0f
+                onUpdateControls { it.copy(zoomFactor = 1.0f) }
+            }
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
             val grDViewfinderSlot: @Composable (Modifier) -> Unit = { vfMod ->
                 AnalogViewfinderBox(
@@ -338,7 +345,11 @@ fun CameraShootingScreen(
                     },
                     enableBokehExtension = enableGrDBokeh,
                     maxZoomCap = 10.0f,
-                    zoomOverride = grDLiveZoom.coerceIn(grDMinZoom, grDMaxZoom),
+                    zoomOverride = if (enableGrDBokeh) {
+                        grDLiveZoom.coerceIn(maxOf(1.0f, grDMinZoom), maxOf(1.0f, grDMaxZoom))
+                    } else {
+                        grDLiveZoom.coerceIn(grDMinZoom, grDMaxZoom)
+                    },
                     onBokehStateChanged = { active ->
                         grDBokehActive = active
                         onHardwareBokehStateChanged(active)

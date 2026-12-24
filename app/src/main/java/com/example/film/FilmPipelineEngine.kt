@@ -35,7 +35,8 @@ object FilmPipelineEngine {
         maxDimension: Int = 1280,
         frameIndex: Int? = null,
         skipSoftwarePortraitBlur: Boolean = false,
-        applyScanBorder: Boolean = true
+        applyScanBorder: Boolean = true,
+        enableGrDBokeh: Boolean = false
     ): Bitmap {
         val profile = FilmRollCatalog.resolveProfile(spec, controls.filmRollId)
         val ratioOption = spec.ratios.getOrElse(controls.selectedRatioIndex) { spec.ratios.first() }
@@ -63,6 +64,17 @@ object FilmPipelineEngine {
                 FilmEffects.applyCircularFisheye(cropped, circleOnly = false)
             spec.supportsSwirlyLightbox -> FilmEffects.applySwirlyBokeh(cropped, aperture = 1.5f)
             controls.swirlyBokehEnabled -> FilmEffects.applySwirlyBokeh(cropped, aperture = 1.8f)
+            enableGrDBokeh && controls.portraitMode -> {
+                if (!skipSoftwarePortraitBlur) {
+                    GrDSmartBokehEngine.applyPortraitBokeh(cropped, strength = 1.0f)
+                } else if (GrDSmartBokehEngine.shouldReinforceHardwareBokeh(cropped)) {
+                    // Hardware ExtensionMode.BOKEH reported active, but background remains sharp
+                    // (common on non-human subjects like cups/straws/objects): reinforce smoothly.
+                    GrDSmartBokehEngine.applyPortraitBokeh(cropped, strength = 0.88f)
+                } else {
+                    cropped
+                }
+            }
             controls.portraitMode && !skipSoftwarePortraitBlur ->
                 FilmEffects.applyRadialSoftness(cropped, amount = 0.72f, sharpCenterRadius = 0.34f)
             spec.id == "135-m6" && controls.is52mmLens ->

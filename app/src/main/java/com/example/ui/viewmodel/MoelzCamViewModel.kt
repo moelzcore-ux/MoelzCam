@@ -9,6 +9,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CustomCameraRepository
@@ -318,13 +319,21 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                 val rawSourceForLightbox = if (spec.supportsSwirlyLightbox) {
                     FilmPipelineEngine.cropToAspectAndScale(rawBitmap, 1.5f, 1100)
                 } else null
-                val skipSoftwareBlur = hardwareBokehActive &&
-                    (spec.id == "gr-d" || CustomCameraProfile.isCustomCameraId(spec.id))
+                val isGrDOrCustom = spec.id == "gr-d" || CustomCameraProfile.isCustomCameraId(spec.id)
+                val enableGrDBokeh = isGrDOrCustom && controls.portraitMode && !controls.isSelfieFrontCamera
+                val skipSoftwareBlur = hardwareBokehActive && isGrDOrCustom
+                if (isGrDOrCustom && controls.portraitMode) {
+                    Log.d(
+                        "moelzCam_GRD",
+                        "Capture PORT: spec=${spec.id}, hardwareBokehActive=$hardwareBokehActive, enableGrDBokeh=$enableGrDBokeh, skipSoftwareBlur=$skipSoftwareBlur, zoom=${controls.zoomFactor}"
+                    )
+                }
                 val processed = FilmPipelineEngine.processSingleFrame(
                     rawBitmap,
                     spec,
                     controls,
-                    skipSoftwarePortraitBlur = skipSoftwareBlur
+                    skipSoftwarePortraitBlur = skipSoftwareBlur,
+                    enableGrDBokeh = enableGrDBokeh
                 )
                 saveProcessedPhoto(spec, controls, processed, rawSource = rawSourceForLightbox)
             }
