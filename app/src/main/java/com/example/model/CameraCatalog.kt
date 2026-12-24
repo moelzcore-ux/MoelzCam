@@ -243,12 +243,12 @@ object CameraCatalog {
         // 8E. Collab dan Video
         CameraSpec(
             id = "fr2",
-            name = "#FR2",
-            inspiration = "NOMO x #FR2 Fxxking Rabbits 2017",
+            name = "Funsaver",
+            inspiration = "Inspired by Kodak FunSaver 800",
             formatLabel = "Disposable 35mm",
-            lensLabel = "Fixed Single-Use",
-            filmLabel = "Fujifilm Disposable",
-            description = "Bright yellow single-use edition with white rabbit emblem, permanent hard flash, gritty disposable grain, and signature yellow #FR2 frame.",
+            lensLabel = "30mm f/10 Plastic",
+            filmLabel = "ISO 800 Color Negative",
+            description = "A 35mm disposable camera delivering punchy ISO 800 color, deep shadows with cool cyan-green undertones, warm creamy highlights, soft plastic-lens edges, and a built-in flash for bold, popping night shots.",
             categories = setOf(CameraCategory.THIRTY_FIVE_MM, CameraCategory.SPECIAL),
             ratios = listOf(AspectRatioOption.RATIO_3_2),
             controls = emptyList(),

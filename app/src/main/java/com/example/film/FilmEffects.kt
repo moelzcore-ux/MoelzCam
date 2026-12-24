@@ -53,7 +53,8 @@ object FilmEffects {
             profile.grPositiveFilm ||
             profile.portra400PastelDaylight ||
             profile.cinemaVision500T ||
-            profile.happinessVintagePrint
+            profile.happinessVintagePrint ||
+            profile.fr2DisposableIso800
         ) {
             (profile.shadowLift + (1f - c) * 0.08f) * 255f
         } else {
@@ -125,6 +126,15 @@ object FilmEffects {
         }
         if (profile.happinessVintagePrint) {
             return HappinessVintageTone.applyFullPipeline(
+                src = src,
+                evStep = evStep,
+                flashStrength = flashStrength,
+                colorFlashGel = colorFlashGel,
+                seed = seed
+            )
+        }
+        if (profile.fr2DisposableIso800) {
+            return Fr2DisposableTone.applyFullPipeline(
                 src = src,
                 evStep = evStep,
                 flashStrength = flashStrength,
@@ -584,7 +594,8 @@ object FilmEffects {
             profile.grPositiveFilm ||
             profile.portra400PastelDaylight ||
             profile.cinemaVision500T ||
-            profile.happinessVintagePrint
+            profile.happinessVintagePrint ||
+            profile.fr2DisposableIso800
         ) {
             // Vignette, halation, and clean analog grain are already baked inside the dedicated
             // tone pipeline so exported photos match the live AGSL preview without double effects.
@@ -858,7 +869,7 @@ object FilmEffects {
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                     letterSpacing = 0.08f
                 }
-                canvas.drawText("#FR2", padX.toFloat(), (h + padTop + padBot * 0.66f), logoPaint)
+                canvas.drawText("FUNSAVER", padX.toFloat(), (h + padTop + padBot * 0.66f), logoPaint)
 
                 val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.rgb(35, 35, 35)

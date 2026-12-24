@@ -95,6 +95,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.film.FilmEffects
 import com.example.film.FilmRollCatalog
 import com.example.film.FilmStockProfiles
+import com.example.film.Fr2DisposableTone
 import com.example.film.GrDPositiveTone
 import com.example.film.HappinessVintageTone
 import com.example.film.InsAPolaroidTone
@@ -382,6 +383,19 @@ fun AnalogViewfinderBox(
         }
     }
 
+    // Sync CameraX physical flash mode (rear camera); front camera uses warm-white screen flash
+    LaunchedEffect(hasCameraPermission, cameraController, controls.flashEnabled, controls.isSelfieFrontCamera, bindVersion) {
+        if (hasCameraPermission) {
+            runCatching {
+                cameraController.imageCaptureFlashMode = if (!controls.isSelfieFrontCamera && controls.flashEnabled) {
+                    ImageCapture.FLASH_MODE_ON
+                } else {
+                    ImageCapture.FLASH_MODE_OFF
+                }
+            }
+        }
+    }
+
     DisposableEffect(
         cameraController,
         lifecycleOwner,
@@ -654,6 +668,24 @@ fun AnalogViewfinderBox(
                                     )
                                 )
                             }
+                        } else if (profile.fr2DisposableIso800 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            runCatching {
+                                val shader = Fr2DisposableTone.createRuntimeShader(
+                                    width = viewWidthPx.coerceAtLeast(1f),
+                                    height = viewHeightPx.coerceAtLeast(1f),
+                                    evStep = effectivePreviewEv,
+                                    isFlashShot = controls.flashEnabled
+                                )
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createRuntimeShaderEffect(shader, "inputShader")
+                                )
+                            }.onFailure {
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createColorFilterEffect(
+                                        ColorMatrixColorFilter(previewAndroidColorMatrix)
+                                    )
+                                )
+                            }
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             if (applyLiveFilterPreview || profile.insAPolaroidScan) {
                                 pv.setRenderEffect(
@@ -714,7 +746,8 @@ fun AnalogViewfinderBox(
                         profile.grPositiveFilm ||
                         profile.portra400PastelDaylight ||
                         profile.cinemaVision500T ||
-                        profile.happinessVintagePrint
+                        profile.happinessVintagePrint ||
+                        profile.fr2DisposableIso800
                     ) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 val skipCanvasTint = hasCameraPermission && (
                     (applyLiveFilterPreview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ||

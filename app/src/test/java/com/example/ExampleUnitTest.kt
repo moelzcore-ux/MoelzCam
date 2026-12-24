@@ -372,4 +372,41 @@ class ExampleUnitTest {
         assertTrue(com.example.film.HappinessVintageTone.AGSL_SHADER.contains("half4 main"))
         assertFalse(com.example.film.HappinessVintageTone.AGSL_SHADER.contains("pow("))
     }
+
+    @Test
+    fun fr2DisposableIso800CalibrationMatchesSpecs() {
+        val cam = CameraCatalog.byId("fr2")
+        assertEquals("Funsaver", cam.name)
+        assertEquals("Disposable 35mm", cam.formatLabel)
+        assertEquals(listOf(AspectRatioOption.RATIO_3_2), cam.ratios)
+        assertFalse(com.example.model.CameraControlState("fr2").flashEnabled)
+
+        val profile = FilmStockProfiles.get(cam.filterPreset)
+        assertEquals(FilmPresetId.FR2_DISPOSABLE_FLASH, profile.presetId)
+        assertTrue(profile.fr2DisposableIso800)
+        assertEquals(SpecialEdgeStyle.NONE, profile.specialEdge)
+        assertFalse(profile.grainCoarse)
+        assertEquals(0, profile.dustCount)
+        assertEquals(0, profile.scratchCount)
+        assertEquals(0f, profile.lightLeakChance, 0.0001f)
+
+        assertTrue(com.example.film.Fr2DisposableTone.CONTRAST in 1.04f..1.08f)
+        assertTrue(com.example.film.Fr2DisposableTone.BLACK_LIFT in 0.03f..0.042f)
+        assertEquals(-0.012f, com.example.film.Fr2DisposableTone.SHADOW_COOL_R, 0.0001f)
+        assertEquals(0.010f, com.example.film.Fr2DisposableTone.SHADOW_COOL_G, 0.0001f)
+        assertEquals(0.014f, com.example.film.Fr2DisposableTone.SHADOW_COOL_B, 0.0001f)
+        assertEquals(0.74f, com.example.film.Fr2DisposableTone.HIGHLIGHT_ROLLOFF_START, 0.0001f)
+        assertEquals(0.78f, com.example.film.Fr2DisposableTone.FLASH_HIGHLIGHT_START, 0.0001f)
+        assertEquals(0.016f, com.example.film.Fr2DisposableTone.HIGHLIGHT_WARM_R, 0.0001f)
+        assertEquals(0.008f, com.example.film.Fr2DisposableTone.HIGHLIGHT_WARM_G, 0.0001f)
+        assertEquals(-0.012f, com.example.film.Fr2DisposableTone.HIGHLIGHT_WARM_B, 0.0001f)
+        assertTrue(com.example.film.Fr2DisposableTone.VIGNETTE_NORMAL in 0.24f..0.30f)
+        assertTrue(com.example.film.Fr2DisposableTone.VIGNETTE_FLASH in 0.36f..0.42f)
+        assertTrue(com.example.film.Fr2DisposableTone.FLASH_BLOOM_INTENSITY in 0.14f..0.18f)
+        assertEquals(0.08f, com.example.film.Fr2DisposableTone.FLASH_CENTER_LIFT, 0.0001f)
+        assertEquals(0.0025f, com.example.film.Fr2DisposableTone.CA_STRENGTH, 0.00001f)
+        assertTrue(com.example.film.Fr2DisposableTone.GRAIN_AMOUNT in 0.055f..0.07f)
+        assertTrue(com.example.film.Fr2DisposableTone.AGSL_SHADER.contains("half4 main"))
+        assertFalse(com.example.film.Fr2DisposableTone.AGSL_SHADER.contains("pow("))
+    }
 }

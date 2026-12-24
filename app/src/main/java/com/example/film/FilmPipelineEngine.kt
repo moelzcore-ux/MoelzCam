@@ -42,6 +42,7 @@ object FilmPipelineEngine {
         val effectiveRatio = when {
             spec.id == "135-zoom" && controls.panoramaEnabled -> AspectRatioOption.RATIO_PANO.ratio
             spec.id == "happiness" -> 1.0f
+            spec.id == "fr2" -> if (rawBitmap.width >= rawBitmap.height) 1.5f else 2f / 3f
             else -> ratioOption.ratio
         }
 
@@ -77,7 +78,7 @@ object FilmPipelineEngine {
 
         // 4. Curves, Color, Luminance Grain, Flash & Color Gel
         val flashStrength = when {
-            spec.id == "fr2" -> 0.85f
+            spec.id == "fr2" -> if (controls.flashEnabled) 1.0f else 0.0f
             spec.id == "minilux" && controls.rearStreetMode -> 0.75f
             controls.flashEnabled -> 0.70f
             else -> 0f

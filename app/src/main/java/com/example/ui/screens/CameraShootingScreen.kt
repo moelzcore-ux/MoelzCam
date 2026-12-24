@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,6 +69,7 @@ import com.example.ui.components.CameraBodyGrD
 import com.example.ui.components.HappinessScreen
 import com.example.ui.components.CameraCaptureBridge
 import com.example.ui.components.Fr2DisposableBody
+import com.example.ui.components.FunsaverScreen
 import com.example.ui.components.HappinessBody
 import com.example.ui.components.Hasselblad503CWBody
 import com.example.ui.components.InsABody
@@ -125,6 +127,7 @@ fun CameraShootingScreen(
 
     var captureBridge by remember { mutableStateOf<CameraCaptureBridge?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
+    var showFrontScreenFlash by remember { mutableStateOf(false) }
     var vid8MinZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableStateOf(1.0f) }
     var vid8MaxZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableStateOf(2.5f) }
     var grDMinZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(1.0f) }
@@ -207,7 +210,11 @@ fun CameraShootingScreen(
 
     val triggerShutter = {
         if (!isProcessingShot) {
-            showShutterFlash = true
+            if (controls.isSelfieFrontCamera && controls.flashEnabled) {
+                showFrontScreenFlash = true
+            } else {
+                showShutterFlash = true
+            }
             val bridge = captureBridge
             if (bridge != null) {
                 bridge.capturePhoto { bmp -> onRawPhotoCaptured(bmp) }
@@ -221,6 +228,13 @@ fun CameraShootingScreen(
         if (showShutterFlash) {
             delay(110L)
             showShutterFlash = false
+        }
+    }
+
+    LaunchedEffect(showFrontScreenFlash) {
+        if (showFrontScreenFlash) {
+            delay(350L)
+            showFrontScreenFlash = false
         }
     }
 
@@ -515,6 +529,100 @@ fun CameraShootingScreen(
         return
     }
 
+    if (spec.id == "fr2") {
+        var funsaverEv by remember(spec.id, controls.evStep) { mutableFloatStateOf(controls.evStep) }
+        var funsaverShotCount by remember(spec.id) { mutableIntStateOf(0) }
+
+        val triggerFunsaverShutter = {
+            if (!isProcessingShot) {
+                funsaverShotCount += 1
+                triggerShutter()
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            val funsaverViewfinderSlot: @Composable (Modifier) -> Unit = { vfMod ->
+                AnalogViewfinderBox(
+                    spec = spec,
+                    controls = controls,
+                    modifier = vfMod,
+                    enableTapToFocus = true,
+                    showEvSlider = true,
+                    enableHardwareEv = true,
+                    evValue = funsaverEv,
+                    onEvChange = { newEv ->
+                        funsaverEv = newEv
+                        onUpdateControls { it.copy(evStep = newEv) }
+                    },
+                    applyLiveFilterPreview = true,
+                    cornerRadiusDp = 6f,
+                    focusAccentColor = Color(0xFFF2C94C),
+                    onBridgeReady = { captureBridge = it },
+                    sampleFallback = onGenerateSampleScene
+                )
+            }
+
+            FunsaverScreen(
+                controls = controls,
+                developingCount = developingCount,
+                shotCounter = funsaverShotCount,
+                onBack = onOpenLibrary,
+                onImportMedia = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onSwitchCamera = {
+                    onUpdateControls { it.copy(isSelfieFrontCamera = !it.isSelfieFrontCamera) }
+                },
+                onOpenGallery = onOpenGallery,
+                onUpdateControls = onUpdateControls,
+                onShutterPhoto = triggerFunsaverShutter,
+                viewfinder = funsaverViewfinderSlot
+            )
+
+            AnimatedVisibility(
+                visible = toastMessage != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 122.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.82f)
+                ) {
+                    Text(
+                        text = toastMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showShutterFlash,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.52f)))
+            }
+
+            AnimatedVisibility(
+                visible = showFrontScreenFlash,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFFFDF4E3).copy(alpha = 0.96f)))
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -660,7 +768,7 @@ fun CameraShootingScreen(
                         }
                     } else null,
                     showScanFramePreview = isCamera67 && controls.isFrameEnabled,
-                    applyLiveFilterPreview = isGrDOrCustom,
+                    applyLiveFilterPreview = isGrDOrCustom || spec.id == "fr2",
                     onWaistFinderToggle = {
                         onUpdateControls { it.copy(waistFinderOpen = !it.waistFinderOpen) }
                     },
@@ -717,7 +825,7 @@ fun CameraShootingScreen(
                 spec.id == "ins-a" -> InsABody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
                 spec.id == "1234" -> Supersampler1234Body(isProcessingShot, captureBridge, onSupersamplerBurstFrames, viewfinderSlot)
                 spec.id == "swirly-2" -> Swirly2Body(onOpenLibrary, onOpenGallery, triggerShutter, viewfinderSlot)
-                spec.id == "fr2" -> Fr2DisposableBody(triggerShutter, viewfinderSlot)
+                spec.id == "fr2" -> Fr2DisposableBody(controls, onUpdateControls, triggerShutter, viewfinderSlot)
                 else -> Wide17Body(spec, controls, onUpdateControls, triggerShutter, viewfinderSlot)
             }
 
@@ -770,6 +878,16 @@ fun CameraShootingScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.55f)))
+            }
+
+            // Front screen flash (0.35s warm-white pulse for selfie captures with FLASH ON)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showFrontScreenFlash,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFFFDF4E3).copy(alpha = 0.96f)))
             }
         }
     }

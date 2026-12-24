@@ -58,7 +58,8 @@ data class FilmStockProfile(
     val grPositiveFilm: Boolean = false,
     val grHighContrastBw: Boolean = false,
     val insAPolaroidScan: Boolean = false,
-    val happinessVintagePrint: Boolean = false
+    val happinessVintagePrint: Boolean = false,
+    val fr2DisposableIso800: Boolean = false
 )
 
 data class FilmRollSpec(
@@ -374,21 +375,29 @@ object FilmStockProfiles {
             vignetteStrength = 0.34f
         )
 
+        // #FR2 (35mm Disposable Camera — ISO 800 + Plastic Lens 30mm f/10, full-bleed 3:2)
         FilmPresetId.FR2_DISPOSABLE_FLASH -> FilmStockProfile(
             presetId = id,
-            contrast = 1.22f,
-            saturation = 1.16f,
-            shadowLift = 0.06f,
-            warmth = 0.04f,
-            tintMagentaGreen = -0.07f,
-            grainAmount = 0.36f,
-            grainCoarse = true,
-            dustCount = 12,
-            scratchCount = 3,
-            lightLeakChance = 0.42f,
-            vignetteShape = VignetteShape.FLASH_FALLOFF,
-            vignetteStrength = 0.48f,
-            specialEdge = SpecialEdgeStyle.FR2_YELLOW_FRAME
+            contrast = Fr2DisposableTone.CONTRAST,
+            saturation = 1.0f,
+            shadowLift = Fr2DisposableTone.BLACK_LIFT,
+            highlightRolloff = 0.16f,
+            warmth = 0.02f,
+            tintMagentaGreen = -0.02f,
+            shadowTintColor = rgbInt(22, 34, 38),
+            shadowTintStrength = 0.12f,
+            highlightTintColor = rgbInt(248, 240, 226),
+            highlightTintStrength = 0.10f,
+            grainAmount = Fr2DisposableTone.GRAIN_AMOUNT,
+            grainCoarse = false,
+            dustCount = 0,
+            scratchCount = 0,
+            lightLeakChance = 0.0f,
+            halationBloom = 0.0f,
+            vignetteShape = VignetteShape.SOFT_ROUND,
+            vignetteStrength = Fr2DisposableTone.VIGNETTE_NORMAL,
+            specialEdge = SpecialEdgeStyle.NONE,
+            fr2DisposableIso800 = true
         )
 
         FilmPresetId.SUPER8_WARM_GRAIN -> FilmStockProfile(

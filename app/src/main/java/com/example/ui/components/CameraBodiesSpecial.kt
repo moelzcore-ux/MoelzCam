@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,9 +46,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -419,9 +424,15 @@ fun Swirly2Body(
 
 @Composable
 fun Fr2DisposableBody(
+    controls: CameraControlState,
+    onUpdateControls: ((CameraControlState) -> CameraControlState) -> Unit,
     onShutter: () -> Unit,
     viewfinder: @Composable (Modifier) -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    val flashOn = controls.flashEnabled
+    val flashAmber = Color(0xFFFFC107)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -438,24 +449,71 @@ fun Fr2DisposableBody(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "#FR2",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = InkBlack,
-                    fontWeight = FontWeight.Bold
-                )
-                Surface(shape = RoundedCornerShape(6.dp), color = InkBlack) {
+                Column {
                     Text(
-                        text = "FLASH ON",
+                        text = "Funsaver",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = InkBlack,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Disposable 35mm",
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 10.sp,
-                        color = Fr2Yellow,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                        color = InkBlack.copy(alpha = 0.72f)
                     )
+                }
+
+                // Interactive FLASH ON / OFF toggle (hardware flash on rear, warm screen flash on selfie)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (flashOn) InkBlack else Color(0xFF332D10).copy(alpha = 0.22f),
+                    border = BorderStroke(
+                        width = 1.5.dp,
+                        color = if (flashOn) flashAmber else InkBlack.copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Switch) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onUpdateControls { it.copy(flashEnabled = !it.flashEnabled) }
+                        }
+                        .testTag("fr2_flash_toggle_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (flashOn) flashAmber else InkBlack.copy(alpha = 0.35f))
+                        )
+                        Icon(
+                            imageVector = if (flashOn) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                            contentDescription = if (flashOn) "Flash On" else "Flash Off",
+                            tint = if (flashOn) flashAmber else InkBlack,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (flashOn) "FLASH ON" else "FLASH OFF",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                            color = if (flashOn) Fr2Yellow else InkBlack,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
 
-            // Rabbit silhouette + bold R lens housing
+            // Rabbit silhouette + bold black 3:2 lens housing
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -464,7 +522,6 @@ fun Fr2DisposableBody(
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    // White rabbit silhouette on left
                     drawOval(Color.White, Offset(size.width * 0.04f, size.height * 0.36f), androidx.compose.ui.geometry.Size(44f, 92f))
                     drawOval(Color.White, Offset(size.width * 0.05f, size.height * 0.20f), androidx.compose.ui.geometry.Size(14f, 44f))
                     drawOval(Color.White, Offset(size.width * 0.11f, size.height * 0.20f), androidx.compose.ui.geometry.Size(14f, 44f))
@@ -488,8 +545,27 @@ fun Fr2DisposableBody(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("DISPOSABLE 35mm • GRAIN+", fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = InkBlack, fontWeight = FontWeight.Bold)
-                RedCameraShutterButton(onClick = onShutter)
+                Column {
+                    Text(
+                        text = "FUNSAVER • 800 ISO • 3:2",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        color = InkBlack,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (flashOn) "XENON FLASH READY • 30mm f/10" else "AMBIENT • 30mm f/10 PLASTIC",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.sp,
+                        color = InkBlack.copy(alpha = 0.72f)
+                    )
+                }
+                RedCameraShutterButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onShutter()
+                    }
+                )
             }
         }
     }
