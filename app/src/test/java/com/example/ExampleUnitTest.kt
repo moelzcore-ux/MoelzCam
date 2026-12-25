@@ -402,29 +402,32 @@ class ExampleUnitTest {
         assertEquals(0, profile.scratchCount)
         assertEquals(0f, profile.lightLeakChance, 0.0001f)
 
-        assertTrue(com.example.film.Fr2DisposableTone.GLOBAL_BLUR_RADIUS_PX in 0.6f..0.8f)
-        assertTrue(com.example.film.Fr2DisposableTone.GLOBAL_BLUR_MIX in 0.10f..0.15f)
-        assertEquals(0.65f, com.example.film.Fr2DisposableTone.EDGE_SOFTNESS_START, 0.0001f)
-        assertEquals(0.76f, com.example.film.Fr2DisposableTone.BLOOM_THRESHOLD_LOW, 0.0001f)
-        assertEquals(0.96f, com.example.film.Fr2DisposableTone.BLOOM_THRESHOLD_HIGH, 0.0001f)
-        assertTrue(com.example.film.Fr2DisposableTone.BLOOM_INTENSITY in 0.10f..0.14f)
-        assertTrue(com.example.film.Fr2DisposableTone.CONTRAST in 1.04f..1.08f)
-        assertTrue(com.example.film.Fr2DisposableTone.BLACK_LIFT in 0.018f..0.026f)
-        assertEquals(0.980f, com.example.film.Fr2DisposableTone.WHITE_POINT, 0.0001f)
-        assertTrue(com.example.film.Fr2DisposableTone.GLOBAL_SATURATION in 1.04f..1.08f)
-        assertEquals(0.018f, com.example.film.Fr2DisposableTone.RED_WARM_R_ADD, 0.0001f)
-        assertEquals(0.014f, com.example.film.Fr2DisposableTone.RED_WARM_B_SUB, 0.0001f)
-        assertEquals(-0.016f, com.example.film.Fr2DisposableTone.SHADOW_COOL_R, 0.0001f)
-        assertEquals(0.004f, com.example.film.Fr2DisposableTone.SHADOW_COOL_G, 0.0001f)
-        assertEquals(0.020f, com.example.film.Fr2DisposableTone.SHADOW_COOL_B, 0.0001f)
-        assertEquals(0.42f, com.example.film.Fr2DisposableTone.SHADOW_MASK_HIGH, 0.0001f)
-        assertEquals(0.72f, com.example.film.Fr2DisposableTone.HIGHLIGHT_ROLLOFF_START, 0.0001f)
-        assertEquals(0.76f, com.example.film.Fr2DisposableTone.FLASH_HIGHLIGHT_START, 0.0001f)
-        assertTrue(com.example.film.Fr2DisposableTone.VIGNETTE_NORMAL in 0.20f..0.26f)
-        assertTrue(com.example.film.Fr2DisposableTone.VIGNETTE_FLASH in 0.32f..0.38f)
+        assertTrue(com.example.film.Fr2DisposableTone.GLOBAL_BLUR_RADIUS_PX in 0.85f..1.10f)
+        assertTrue(com.example.film.Fr2DisposableTone.GLOBAL_BLUR_MIX in 0.18f..0.28f)
+        assertEquals(0.58f, com.example.film.Fr2DisposableTone.EDGE_SOFTNESS_START, 0.0001f)
+        assertEquals(0.70f, com.example.film.Fr2DisposableTone.BLOOM_THRESHOLD_LOW, 0.0001f)
+        assertEquals(0.94f, com.example.film.Fr2DisposableTone.BLOOM_THRESHOLD_HIGH, 0.0001f)
+        assertTrue(com.example.film.Fr2DisposableTone.BLOOM_INTENSITY in 0.14f..0.20f)
+        assertTrue(com.example.film.Fr2DisposableTone.CONTRAST in 1.06f..1.12f)
+        assertTrue(com.example.film.Fr2DisposableTone.BLACK_LIFT in 0.020f..0.028f)
+        assertEquals(0.965f, com.example.film.Fr2DisposableTone.WHITE_POINT, 0.0001f)
+        assertTrue(com.example.film.Fr2DisposableTone.GLOBAL_SATURATION in 1.05f..1.12f)
+        assertEquals(-14.0f, com.example.film.Fr2DisposableTone.SKY_CYAN_HUE_SHIFT_DEG, 0.0001f)
+        assertEquals(0.026f, com.example.film.Fr2DisposableTone.RED_WARM_R_ADD, 0.0001f)
+        assertEquals(0.022f, com.example.film.Fr2DisposableTone.RED_WARM_B_SUB, 0.0001f)
+        assertEquals(-0.028f, com.example.film.Fr2DisposableTone.SHADOW_COOL_R, 0.0001f)
+        assertEquals(0.008f, com.example.film.Fr2DisposableTone.SHADOW_COOL_G, 0.0001f)
+        assertEquals(0.026f, com.example.film.Fr2DisposableTone.SHADOW_COOL_B, 0.0001f)
+        assertEquals(0.44f, com.example.film.Fr2DisposableTone.SHADOW_MASK_HIGH, 0.0001f)
+        assertEquals(0.022f, com.example.film.Fr2DisposableTone.HIGHLIGHT_WARM_R, 0.0001f)
+        assertEquals(-0.022f, com.example.film.Fr2DisposableTone.HIGHLIGHT_WARM_B, 0.0001f)
+        assertEquals(0.68f, com.example.film.Fr2DisposableTone.HIGHLIGHT_ROLLOFF_START, 0.0001f)
+        assertEquals(0.74f, com.example.film.Fr2DisposableTone.FLASH_HIGHLIGHT_START, 0.0001f)
+        assertTrue(com.example.film.Fr2DisposableTone.VIGNETTE_NORMAL in 0.25f..0.32f)
+        assertTrue(com.example.film.Fr2DisposableTone.VIGNETTE_FLASH in 0.36f..0.42f)
         assertEquals(0.08f, com.example.film.Fr2DisposableTone.FLASH_CENTER_LIFT, 0.0001f)
-        assertEquals(0.0020f, com.example.film.Fr2DisposableTone.CA_STRENGTH, 0.00001f)
-        assertTrue(com.example.film.Fr2DisposableTone.GRAIN_AMOUNT in 0.026f..0.036f)
+        assertEquals(0.0024f, com.example.film.Fr2DisposableTone.CA_STRENGTH, 0.00001f)
+        assertTrue(com.example.film.Fr2DisposableTone.GRAIN_AMOUNT in 0.036f..0.048f)
         assertTrue(com.example.film.Fr2DisposableTone.AGSL_SHADER.contains("half4 main"))
         assertFalse(com.example.film.Fr2DisposableTone.AGSL_SHADER.contains("pow("))
     }
@@ -503,5 +506,55 @@ class ExampleUnitTest {
         assertTrue(pos.grPositiveFilm)
         val hcbw = FilmStockProfiles.grDHighContrastBw()
         assertTrue(hcbw.grHighContrastBw)
+    }
+
+    @Test
+    fun grDLiveTuningDefaultsShadersAndFormulasMatchSpecs() {
+        val defaultState = com.example.model.CameraControlState("gr-d")
+        assertEquals(0, defaultState.grSatLevel)
+        assertEquals(0, defaultState.grConLevel)
+        assertEquals(0, defaultState.grShdLevel)
+
+        assertEquals(0.08f, com.example.film.GrDPositiveTone.SAT_STEP_FACTOR, 0.0001f)
+        assertEquals(0.045f, com.example.film.GrDPositiveTone.CON_STEP_FACTOR, 0.0001f)
+        assertEquals(0.032f, com.example.film.GrDPositiveTone.SHD_STEP_FACTOR, 0.0001f)
+        assertEquals(0.55f, com.example.film.GrDPositiveTone.SHD_MASK_END, 0.0001f)
+
+        // Exact identity when CON=0 and SHD=0
+        for (sample in listOf(0.0f, 0.15f, 0.5f, 0.85f, 1.0f)) {
+            assertEquals(
+                sample,
+                com.example.film.GrDPositiveTone.applyRelativeShadowAndContrast(sample, 0, 0),
+                0.00001f
+            )
+        }
+        // Shadow lift raises dark tones strongly while leaving highlights nearly untouched
+        val liftedDark = com.example.film.GrDPositiveTone.applyRelativeShadowAndContrast(0.15f, 0, 5)
+        val liftedHighlight = com.example.film.GrDPositiveTone.applyRelativeShadowAndContrast(0.85f, 0, 5)
+        assertTrue(liftedDark > 0.25f)
+        assertEquals(0.85f, liftedHighlight, 0.0001f)
+
+        // Contrast +5 pushes shadows down and highlights up relative to midpoint 0.5
+        assertEquals(
+            0.5f,
+            com.example.film.GrDPositiveTone.applyRelativeShadowAndContrast(0.5f, 5, 0),
+            0.0001f
+        )
+        assertTrue(com.example.film.GrDPositiveTone.applyRelativeShadowAndContrast(0.25f, 5, 0) < 0.25f)
+        assertTrue(com.example.film.GrDPositiveTone.applyRelativeShadowAndContrast(0.75f, 5, 0) > 0.75f)
+
+        // AGSL shaders stay Adreno-safe (zero pow()) and expose tuning uniforms
+        val posShader = com.example.film.GrDPositiveTone.AGSL_SHADER
+        assertTrue(posShader.contains("uniform float satLevel;"))
+        assertTrue(posShader.contains("uniform float conLevel;"))
+        assertTrue(posShader.contains("uniform float shdLevel;"))
+        assertTrue(posShader.contains("half4 main"))
+        assertFalse(posShader.contains("pow("))
+
+        val hcbwShader = com.example.film.GrDPositiveTone.HCBW_AGSL_SHADER
+        assertTrue(hcbwShader.contains("uniform float conLevel;"))
+        assertTrue(hcbwShader.contains("uniform float shdLevel;"))
+        assertTrue(hcbwShader.contains("half4 main"))
+        assertFalse(hcbwShader.contains("pow("))
     }
 }

@@ -19,8 +19,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -113,7 +115,14 @@ private val GrTextPrimary = Color(0xFFF3F3EF)
 private val GrTextMuted = Color(0xFFA0A3A8)
 private val GrTextDim = Color(0xFF606469)
 
-private enum class GrAdjDialMode { EV, ZOOM }
+private enum class GrAdjDialMode { EV, ZOOM, SAT, CON, SHD }
+
+private fun formatGrTuneLabel(prefix: String, value: Int, disabled: Boolean = false): String = when {
+    disabled -> "$prefix --"
+    value > 0 -> "$prefix +$value"
+    value < 0 -> "$prefix $value"
+    else -> "$prefix 0"
+}
 
 /**
  * Skeuomorphic minimalist matte-magnesium body for Ricoh GR Digital ("GR D")
@@ -133,6 +142,9 @@ fun CameraBodyGrD(
     recordingSeconds: Float?,
     evValue: Float = controls.evStep,
     zoomValue: Float = controls.zoomFactor,
+    satValue: Int = controls.grSatLevel,
+    conValue: Int = controls.grConLevel,
+    shdValue: Int = controls.grShdLevel,
     minZoomRatio: Float = 1.0f,
     maxZoomRatio: Float = 5.0f,
     isBokehActive: Boolean = false,
@@ -147,6 +159,12 @@ fun CameraBodyGrD(
     onEvCommit: ((Float) -> Unit)? = null,
     onZoomPreviewChange: (Float) -> Unit = {},
     onZoomCommit: ((Float) -> Unit)? = null,
+    onSatPreviewChange: (Int) -> Unit = {},
+    onSatCommit: ((Int) -> Unit)? = null,
+    onConPreviewChange: (Int) -> Unit = {},
+    onConCommit: ((Int) -> Unit)? = null,
+    onShdPreviewChange: (Int) -> Unit = {},
+    onShdCommit: ((Int) -> Unit)? = null,
     onUpdateControls: ((CameraControlState) -> CameraControlState) -> Unit,
     onShutterPhoto: () -> Unit,
     onToggleVideoRecord: () -> Unit,
@@ -195,6 +213,43 @@ fun CameraBodyGrD(
         onEvPreviewChange(0f)
         commitEv(0f)
     }
+
+    val enableGrTuning = !isCustom && spec.id == "gr-d"
+    val isHcbwMode = enableGrTuning && controls.filmRollId == "hcbw"
+    val clampedSat = satValue.coerceIn(-5, 5)
+    val clampedCon = conValue.coerceIn(-5, 5)
+    val clampedShd = shdValue.coerceIn(-5, 5)
+
+    val commitSat: (Int) -> Unit = { next ->
+        val clamped = next.coerceIn(-5, 5)
+        if (onSatCommit != null) onSatCommit(clamped) else onUpdateControls { it.copy(grSatLevel = clamped) }
+    }
+    val commitCon: (Int) -> Unit = { next ->
+        val clamped = next.coerceIn(-5, 5)
+        if (onConCommit != null) onConCommit(clamped) else onUpdateControls { it.copy(grConLevel = clamped) }
+    }
+    val commitShd: (Int) -> Unit = { next ->
+        val clamped = next.coerceIn(-5, 5)
+        if (onShdCommit != null) onShdCommit(clamped) else onUpdateControls { it.copy(grShdLevel = clamped) }
+    }
+    val resetSat = {
+        if (!isHcbwMode) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onSatPreviewChange(0)
+            commitSat(0)
+        }
+    }
+    val resetCon = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onConPreviewChange(0)
+        commitCon(0)
+    }
+    val resetShd = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onShdPreviewChange(0)
+        commitShd(0)
+    }
+    val tabScrollState = rememberScrollState()
 
     val activeRoll = remember(spec.id, controls.filmRollId) {
         FilmRollCatalog.resolveRoll(spec.id, controls.filmRollId)
@@ -668,7 +723,7 @@ fun CameraBodyGrD(
                     }
                 }
 
-                // ROW 2: ADJ Dial / Analog Track (EV | ZOOM tabs + machined slider knob + readout/presets)
+                // ROW 2: ADJ Dial / Analog Track (EV | ZOOM | SAT | CON | SHD tabs + machined slider knob + readout)
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = GrRecessedBg,
@@ -688,18 +743,49 @@ fun CameraBodyGrD(
                             )
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        // Mini selector tabs: EV / ZOOM
+                        val dialTabs = if (enableGrTuning) {
+                            listOf(
+                                GrAdjDialMode.EV to "EV",
+                                GrAdjDialMode.ZOOM to "ZOOM",
+                                GrAdjDialMode.SAT to "SAT",
+                                GrAdjDialMode.CON to "CON",
+                                GrAdjDialMode.SHD to "SHD"
+                            )
+                        } else {
+                            listOf(
+                                GrAdjDialMode.EV to "EV",
+                                GrAdjDialMode.ZOOM to "ZOOM"
+                            )
+                        }
+
+                        // Compact horizontally scrollable ADJ pill selector
                         Row(
+                            modifier = (if (enableGrTuning) {
+                                Modifier
+                                    .weight(0.38f)
+                                    .horizontalScroll(tabScrollState)
+                            } else {
+                                Modifier
+                            }),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
-                            listOf(GrAdjDialMode.EV to "EV", GrAdjDialMode.ZOOM to "ZOOM").forEach { (mode, label) ->
+                            dialTabs.forEach { (mode, label) ->
                                 val selected = adjMode == mode
+                                val isDisabledSat = mode == GrAdjDialMode.SAT && isHcbwMode
+                                val isModified = when (mode) {
+                                    GrAdjDialMode.EV -> evNormalized != 0f
+                                    GrAdjDialMode.ZOOM -> clampedZoomTarget > 1.05f
+                                    GrAdjDialMode.SAT -> !isHcbwMode && clampedSat != 0
+                                    GrAdjDialMode.CON -> clampedCon != 0
+                                    GrAdjDialMode.SHD -> clampedShd != 0
+                                }
                                 Box(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
+                                        .alpha(if (isDisabledSat) 0.40f else 1f)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (selected) Color(0xFF23262B) else Color.Transparent)
                                         .border(
@@ -711,137 +797,324 @@ fun CameraBodyGrD(
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             adjMode = mode
                                         }
-                                        .padding(horizontal = 7.dp, vertical = 7.dp)
+                                        .padding(horizontal = 6.dp, vertical = 7.dp)
+                                        .semantics {
+                                            contentDescription = if (isDisabledSat) {
+                                                "$label tab (disabled in HC-BW monochrome mode)"
+                                            } else {
+                                                "$label control tab"
+                                            }
+                                        }
                                         .testTag("grd_adj_tab_${label.lowercase()}"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = label,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 8.5.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        letterSpacing = 0.5.sp,
-                                        color = if (selected) GrTextPrimary else GrTextDim,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-
-                        // Thin machined analog track with knurled dial knob (`btn_grd_slider_knob.png`)
-                        if (adjMode == GrAdjDialMode.EV) {
-                            GrAnalogDialSlider(
-                                value = evNormalized,
-                                valueRange = -2.0f..2.0f,
-                                centerTickFraction = 0.5f,
-                                tickCount = 17,
-                                highlightActive = evNormalized != 0f,
-                                testTag = "grd_ev_horiz_slider",
-                                contentDescription = "Exposure compensation dial",
-                                onValueChange = { raw ->
-                                    val snapped = ((raw * 10f).roundToInt() / 10f).coerceIn(-2.0f, 2.0f)
-                                    onEvPreviewChange(snapped)
-                                },
-                                onValueChangeFinished = { finalVal ->
-                                    commitEv(finalVal)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-
-                            // Tap readout to reset EV cleanly to 0.0 EV
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (evNormalized != 0f) GrChipActiveGreenBg else GrChipIdle)
-                                    .border(
-                                        1.dp,
-                                        if (evNormalized != 0f) GrPhosphorGreen else GrBevelMetal,
-                                        RoundedCornerShape(6.dp)
-                                    )
-                                    .clickable { resetEv() }
-                                    .padding(horizontal = 8.dp, vertical = 7.dp)
-                                    .semantics { contentDescription = "Reset exposure compensation to 0.0 EV" }
-                                    .testTag("grd_ev_reset_btn"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = evFormatted,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (evNormalized != 0f) GrPhosphorGreen else GrTextMuted,
-                                    maxLines = 1
-                                )
-                            }
-                        } else {
-                            GrAnalogDialSlider(
-                                value = clampedZoomTarget,
-                                valueRange = safeMinZoom..safeMaxZoom,
-                                centerTickFraction = null,
-                                tickCount = 13,
-                                highlightActive = clampedZoomTarget > 1.02f,
-                                testTag = "grd_zoom_slider",
-                                contentDescription = "Zoom dial",
-                                onValueChange = { raw ->
-                                    val snapped = ((raw * 10f).roundToInt() / 10f).coerceIn(safeMinZoom, safeMaxZoom)
-                                    onZoomPreviewChange(snapped)
-                                },
-                                onValueChangeFinished = { finalVal ->
-                                    commitZoom(finalVal)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-
-                            // Compact Zoom presets: 1x, 2x, 3x
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                listOf(1f, 2f, 3f).forEach { preset ->
-                                    val supported = preset <= safeMaxZoom + 0.05f && preset >= safeMinZoom - 0.05f
-                                    val isPresetActive = abs(clampedZoomTarget - preset) < 0.14f
-                                    val label = "${preset.toInt()}x"
-                                    Box(
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(
-                                                when {
-                                                    !supported -> Color.Transparent
-                                                    isPresetActive -> GrChipActiveGreenBg
-                                                    else -> GrChipIdle
-                                                }
-                                            )
-                                            .border(
-                                                1.dp,
-                                                when {
-                                                    !supported -> GrBevelMetal.copy(alpha = 0.4f)
-                                                    isPresetActive -> GrPhosphorGreen
-                                                    else -> GrBevelMetal
-                                                },
-                                                RoundedCornerShape(6.dp)
-                                            )
-                                            .clickable(enabled = supported) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                val target = preset.coerceIn(safeMinZoom, safeMaxZoom)
-                                                onZoomPreviewChange(target)
-                                                commitZoom(target)
-                                            }
-                                            .padding(horizontal = 7.dp, vertical = 7.dp)
-                                            .testTag("grd_zoom_preset_$label"),
-                                        contentAlignment = Alignment.Center
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Text(
                                             text = label,
                                             fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 9.sp,
-                                            fontWeight = if (isPresetActive) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            letterSpacing = 0.4.sp,
                                             color = when {
-                                                !supported -> GrTextDim
-                                                isPresetActive -> GrPhosphorGreen
-                                                else -> GrTextMuted
+                                                isDisabledSat -> GrTextDim
+                                                selected -> GrTextPrimary
+                                                isModified -> GrPhosphorGreen.copy(alpha = 0.85f)
+                                                else -> GrTextDim
+                                            },
+                                            maxLines = 1
+                                        )
+                                        if (isModified && !selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(4.dp)
+                                                    .clip(CircleShape)
+                                                    .background(GrPhosphorGreen)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Subtle vertical machined separator
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(22.dp)
+                                .background(GrBevelMetal)
+                        )
+
+                        // Slider + live readout area (fluid width for S25 Ultra 19.5:9 & larger screens)
+                        Row(
+                            modifier = Modifier.weight(if (enableGrTuning) 0.62f else 1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            when (adjMode) {
+                                GrAdjDialMode.EV -> {
+                                    GrAnalogDialSlider(
+                                        value = evNormalized,
+                                        valueRange = -2.0f..2.0f,
+                                        centerTickFraction = 0.5f,
+                                        tickCount = 17,
+                                        highlightActive = evNormalized != 0f,
+                                        testTag = "grd_ev_horiz_slider",
+                                        contentDescription = "Exposure compensation dial",
+                                        onValueChange = { raw ->
+                                            val snapped = ((raw * 10f).roundToInt() / 10f).coerceIn(-2.0f, 2.0f)
+                                            onEvPreviewChange(snapped)
+                                        },
+                                        onValueChangeFinished = { finalVal ->
+                                            commitEv(finalVal)
+                                        },
+                                        onDoubleTap = { resetEv() },
+                                        modifier = Modifier.weight(1f)
+                                    )
+
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (evNormalized != 0f) GrChipActiveGreenBg else GrChipIdle)
+                                            .border(
+                                                1.dp,
+                                                if (evNormalized != 0f) GrPhosphorGreen else GrBevelMetal,
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                            .clickable { resetEv() }
+                                            .padding(horizontal = 7.dp, vertical = 7.dp)
+                                            .semantics { contentDescription = "Reset exposure compensation to 0.0 EV" }
+                                            .testTag("grd_ev_reset_btn"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = evFormatted,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (evNormalized != 0f) GrPhosphorGreen else GrTextMuted,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                GrAdjDialMode.ZOOM -> {
+                                    GrAnalogDialSlider(
+                                        value = clampedZoomTarget,
+                                        valueRange = safeMinZoom..safeMaxZoom,
+                                        centerTickFraction = null,
+                                        tickCount = 13,
+                                        highlightActive = clampedZoomTarget > 1.02f,
+                                        testTag = "grd_zoom_slider",
+                                        contentDescription = "Zoom dial",
+                                        onValueChange = { raw ->
+                                            val snapped = ((raw * 10f).roundToInt() / 10f).coerceIn(safeMinZoom, safeMaxZoom)
+                                            onZoomPreviewChange(snapped)
+                                        },
+                                        onValueChangeFinished = { finalVal ->
+                                            commitZoom(finalVal)
+                                        },
+                                        onDoubleTap = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val base = 1.0f.coerceIn(safeMinZoom, safeMaxZoom)
+                                            onZoomPreviewChange(base)
+                                            commitZoom(base)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+
+                                    if (enableGrTuning) {
+                                        // Compact zoom chip: tap cycles 1x -> 2x -> 3x -> 1x
+                                        val isZoomActive = clampedZoomTarget > 1.05f
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (isZoomActive) GrChipActiveGreenBg else GrChipIdle)
+                                                .border(
+                                                    1.dp,
+                                                    if (isZoomActive) GrPhosphorGreen else GrBevelMetal,
+                                                    RoundedCornerShape(6.dp)
+                                                )
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    val nextPreset = when {
+                                                        clampedZoomTarget < 1.8f && safeMaxZoom >= 2.0f -> 2.0f
+                                                        clampedZoomTarget < 2.8f && safeMaxZoom >= 3.0f -> 3.0f
+                                                        else -> 1.0f
+                                                    }.coerceIn(safeMinZoom, safeMaxZoom)
+                                                    onZoomPreviewChange(nextPreset)
+                                                    commitZoom(nextPreset)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 7.dp)
+                                                .semantics { contentDescription = "Cycle zoom preset" }
+                                                .testTag("grd_zoom_cycle_btn"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = zoomFormatted,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isZoomActive) GrPhosphorGreen else GrTextMuted,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    } else {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            listOf(1f, 2f, 3f).forEach { preset ->
+                                                val supported = preset <= safeMaxZoom + 0.05f && preset >= safeMinZoom - 0.05f
+                                                val isPresetActive = abs(clampedZoomTarget - preset) < 0.14f
+                                                val label = "${preset.toInt()}x"
+                                                Box(
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(
+                                                            when {
+                                                                !supported -> Color.Transparent
+                                                                isPresetActive -> GrChipActiveGreenBg
+                                                                else -> GrChipIdle
+                                                            }
+                                                        )
+                                                        .border(
+                                                            1.dp,
+                                                            when {
+                                                                !supported -> GrBevelMetal.copy(alpha = 0.4f)
+                                                                isPresetActive -> GrPhosphorGreen
+                                                                else -> GrBevelMetal
+                                                            },
+                                                            RoundedCornerShape(6.dp)
+                                                        )
+                                                        .clickable(enabled = supported) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            val target = preset.coerceIn(safeMinZoom, safeMaxZoom)
+                                                            onZoomPreviewChange(target)
+                                                            commitZoom(target)
+                                                        }
+                                                        .padding(horizontal = 7.dp, vertical = 7.dp)
+                                                        .testTag("grd_zoom_preset_$label"),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = if (isPresetActive) FontWeight.Bold else FontWeight.Medium,
+                                                        color = when {
+                                                            !supported -> GrTextDim
+                                                            isPresetActive -> GrPhosphorGreen
+                                                            else -> GrTextMuted
+                                                        }
+                                                    )
+                                                }
                                             }
+                                        }
+                                    }
+                                }
+
+                                GrAdjDialMode.SAT, GrAdjDialMode.CON, GrAdjDialMode.SHD -> {
+                                    val prefix = when (adjMode) {
+                                        GrAdjDialMode.SAT -> "SAT"
+                                        GrAdjDialMode.CON -> "CON"
+                                        else -> "SHD"
+                                    }
+                                    val currentVal = when (adjMode) {
+                                        GrAdjDialMode.SAT -> clampedSat
+                                        GrAdjDialMode.CON -> clampedCon
+                                        else -> clampedShd
+                                    }
+                                    val sliderEnabled = !(adjMode == GrAdjDialMode.SAT && isHcbwMode)
+                                    val onPreviewInt: (Int) -> Unit = when (adjMode) {
+                                        GrAdjDialMode.SAT -> onSatPreviewChange
+                                        GrAdjDialMode.CON -> onConPreviewChange
+                                        else -> onShdPreviewChange
+                                    }
+                                    val onCommitInt: (Int) -> Unit = when (adjMode) {
+                                        GrAdjDialMode.SAT -> commitSat
+                                        GrAdjDialMode.CON -> commitCon
+                                        else -> commitShd
+                                    }
+                                    val onResetInt: () -> Unit = when (adjMode) {
+                                        GrAdjDialMode.SAT -> resetSat
+                                        GrAdjDialMode.CON -> resetCon
+                                        else -> resetShd
+                                    }
+                                    val displayVal = if (sliderEnabled) currentVal else 0
+                                    val readoutText = formatGrTuneLabel(prefix, displayVal, disabled = !sliderEnabled)
+                                    val isActive = sliderEnabled && currentVal != 0
+
+                                    GrAnalogDialSlider(
+                                        value = displayVal.toFloat(),
+                                        valueRange = -5.0f..5.0f,
+                                        centerTickFraction = 0.5f,
+                                        tickCount = 11,
+                                        highlightActive = isActive,
+                                        enabled = sliderEnabled,
+                                        testTag = "grd_${prefix.lowercase()}_slider",
+                                        contentDescription = if (sliderEnabled) {
+                                            "$prefix dial from minus 5 to plus 5. Double-tap to reset to 0."
+                                        } else {
+                                            "Saturation disabled in HC-BW monochrome mode"
+                                        },
+                                        onValueChange = { raw ->
+                                            val snapped = raw.roundToInt().coerceIn(-5, 5)
+                                            onPreviewInt(snapped)
+                                        },
+                                        onValueChangeFinished = { finalVal ->
+                                            onCommitInt(finalVal.roundToInt().coerceIn(-5, 5))
+                                        },
+                                        onDoubleTap = if (sliderEnabled) onResetInt else null,
+                                        modifier = Modifier.weight(1f)
+                                    )
+
+                                    // Clean readout chip with double-tap reset to 0
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .alpha(if (sliderEnabled) 1f else 0.45f)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (isActive) GrChipActiveGreenBg else GrChipIdle)
+                                            .border(
+                                                1.dp,
+                                                if (isActive) GrPhosphorGreen else GrBevelMetal,
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                            .pointerInput(adjMode, sliderEnabled) {
+                                                if (sliderEnabled) {
+                                                    detectTapGestures(
+                                                        onDoubleTap = { onResetInt() }
+                                                    )
+                                                }
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 7.dp)
+                                            .semantics {
+                                                contentDescription = if (sliderEnabled) {
+                                                    "$readoutText. Double-tap to reset to 0"
+                                                } else {
+                                                    "Saturation inactive in monochrome mode"
+                                                }
+                                            }
+                                            .testTag("grd_${prefix.lowercase()}_readout"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (isActive) "$readoutText ↺" else readoutText,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = when {
+                                                !sliderEnabled -> GrTextDim
+                                                isActive -> GrPhosphorGreen
+                                                else -> GrTextMuted
+                                            },
+                                            maxLines = 1
                                         )
                                     }
                                 }
@@ -1004,6 +1277,8 @@ private fun GrAnalogDialSlider(
     contentDescription: String,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: (Float) -> Unit,
+    enabled: Boolean = true,
+    onDoubleTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -1017,6 +1292,7 @@ private fun GrAnalogDialSlider(
     val currentValueRange by rememberUpdatedState(valueRange)
     val currentOnChange by rememberUpdatedState(onValueChange)
     val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
     val latestValue by rememberUpdatedState(value)
 
     fun mapXToValue(x: Float): Float {
@@ -1034,15 +1310,24 @@ private fun GrAnalogDialSlider(
     Box(
         modifier = modifier
             .height(48.dp)
+            .alpha(if (enabled) 1f else 0.35f)
             .onSizeChanged { trackWidthPx = it.width }
-            .pointerInput(tickCount) {
-                detectTapGestures { offset ->
-                    val next = mapXToValue(offset.x)
-                    currentOnChange(next)
-                    currentOnFinished(next)
-                }
+            .pointerInput(tickCount, enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures(
+                    onDoubleTap = {
+                        val cb = currentOnDoubleTap
+                        if (cb != null) cb()
+                    },
+                    onTap = { offset ->
+                        val next = mapXToValue(offset.x)
+                        currentOnChange(next)
+                        currentOnFinished(next)
+                    }
+                )
             }
-            .pointerInput(tickCount) {
+            .pointerInput(tickCount, enabled) {
+                if (!enabled) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         val next = mapXToValue(offset.x)

@@ -72,6 +72,14 @@ object GrDPositiveTone {
     const val GRAIN_AMOUNT = 0.010f             // ultra-fine clean digital-film grain (0.008f - 0.012f)
     const val VIGNETTE_STRENGTH = 0.12f         // subtle clean corner falloff toward black floor
 
+    // 5. Relative live user tuning offsets (-5..+5; 0 = exact identity)
+    const val MIN_TUNE_LEVEL = -5
+    const val MAX_TUNE_LEVEL = 5
+    const val SAT_STEP_FACTOR = 0.08f           // 1.0f + satLevel * 0.08f (0.60f..1.40f)
+    const val CON_STEP_FACTOR = 0.045f          // contrastOffset = conLevel * 0.045f (-0.225f..+0.225f)
+    const val SHD_STEP_FACTOR = 0.032f          // shdLevel * 0.032f * shadowMask
+    const val SHD_MASK_END = 0.55f              // shadowMask = 1.0 - smoothstep(0.0, 0.55, lum)
+
     /**
      * Adreno-safe AGSL shader (zero `pow()`, bounded polynomial hash, seamless soft-knee roll-off)
      * implementing GR D Positive Film (POS) slide-positive calibration:
@@ -79,12 +87,16 @@ object GrDPositiveTone {
      * - Selective warm primary boosts: crimson red (+0.24 sat), orange (+0.18 sat), amber yellow (+0.14 sat)
      * - Preserved clear blue skies & active neon yellow-green/foliage limiter
      * - Ultra-fine clean monochrome grain (0.010), smoothly suppressed in sky/highlights
+     * - Optional relative SAT/CON/SHD offsets applied after base tone (exact identity when 0,0,0)
      */
     val AGSL_SHADER: String = """
         uniform shader inputShader;
         uniform float2 resolution;
         uniform float evMul;
         uniform float flashStrength;
+        uniform float satLevel;
+        uniform float conLevel;
+        uniform float shdLevel;
 
         float hash21(float2 p) {
             float2 wp = mod(floor(p), 512.0);
@@ -239,6 +251,22 @@ object GrDPositiveTone {
             float vig = smoothstep(0.48, 0.96, length(vd)) * 0.12;
             c = mix(c, float3(0.009, 0.009, 0.010), vig);
 
+            // 8.5 Relative live user tuning offsets (-5..+5; skipped when 0 for exact base identity)
+            if (abs(conLevel) > 0.001) {
+                float conOffset = conLevel * 0.045;
+                c = clamp((c - 0.5) * (1.0 + conOffset) + 0.5, 0.0, 1.0);
+            }
+            if (abs(shdLevel) > 0.001) {
+                float shdLum = dot(c, float3(0.299, 0.587, 0.114));
+                float shadowMask = 1.0 - smoothstep(0.0, 0.55, shdLum);
+                c = clamp(c + float3(shdLevel * 0.032 * shadowMask), 0.0, 1.0);
+            }
+            if (abs(satLevel) > 0.001) {
+                float satLum = dot(c, float3(0.299, 0.587, 0.114));
+                float satMul = clamp(1.0 + satLevel * 0.08, 0.60, 1.40);
+                c = clamp(float3(satLum) + (c - float3(satLum)) * satMul, 0.0, 1.0);
+            }
+
             // 9. Ultra-fine clean digital-film grain (0.010), faded in skies & highlights
             float gLum = dot(c, float3(0.299, 0.587, 0.114));
             float hiFade = 1.0 - smoothstep(0.58, 0.90, gLum);
@@ -290,18 +318,97 @@ object GrDPositiveTone {
         }
     """.trimIndent()
 
+    /**
+     * Adreno-safe AGSL shader (zero `pow()`) matching the exact GR D HC-BW still curve in
+     * [FilmEffects.applyCurvesAndGrain] plus optional relative CON/SHD live offsets.
+     */
+    val HCBW_AGSL_SHADER: String = """
+        uniform shader inputShader;
+        uniform float2 resolution;
+        uniform float evMul;
+        uniform float contrast;
+        uniform float conLevel;
+        uniform float shdLevel;
+
+        float hcbwCurve(float v) {
+            float clamped = clamp(v * evMul, 0.0, 1.5);
+            float shouldered = (clamped > 0.52) ? (0.52 + (clamped - 0.52) * 1.052) : clamped;
+            float t = clamp(shouldered, 0.0, 1.0);
+            float crushed = clamp((t - 0.14) / 0.80, 0.0, 1.0);
+            float smoothV = crushed * crushed * (3.0 - 2.0 * crushed);
+            float lin = clamp((crushed - 0.5) * (contrast * 0.92) + 0.5, 0.0, 1.0);
+            return clamp(lin * 0.45 + smoothV * 0.55, 0.0, 1.0);
+        }
+
+        half4 main(float2 fragCoord) {
+            float4 src = inputShader.eval(fragCoord);
+            float r = hcbwCurve(src.r);
+            float g = hcbwCurve(src.g);
+            float b = hcbwCurve(src.b);
+            float lum = clamp(0.299 * r + 0.587 * g + 0.114 * b, 0.0, 1.0);
+
+            if (abs(conLevel) > 0.001) {
+                float conOffset = conLevel * 0.045;
+                lum = clamp((lum - 0.5) * (1.0 + conOffset) + 0.5, 0.0, 1.0);
+            }
+            if (abs(shdLevel) > 0.001) {
+                float shadowMask = 1.0 - smoothstep(0.0, 0.55, lum);
+                lum = clamp(lum + shdLevel * 0.032 * shadowMask, 0.0, 1.0);
+            }
+
+            return half4(half(lum), half(lum), half(lum), half(1.0));
+        }
+    """.trimIndent()
+
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun createRuntimeShader(
         width: Float,
         height: Float,
         evStep: Float,
-        flashStrength: Float = 0f
+        flashStrength: Float = 0f,
+        satLevel: Int = 0,
+        conLevel: Int = 0,
+        shdLevel: Int = 0
     ): RuntimeShader {
         val shader = RuntimeShader(AGSL_SHADER)
         shader.setFloatUniform("resolution", width.coerceAtLeast(1f), height.coerceAtLeast(1f))
         shader.setFloatUniform("evMul", 2f.pow(evStep * 0.44f))
         shader.setFloatUniform("flashStrength", flashStrength)
+        shader.setFloatUniform("satLevel", satLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL).toFloat())
+        shader.setFloatUniform("conLevel", conLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL).toFloat())
+        shader.setFloatUniform("shdLevel", shdLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL).toFloat())
         return shader
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun createHcbwRuntimeShader(
+        width: Float,
+        height: Float,
+        evStep: Float,
+        contrast: Float,
+        conLevel: Int = 0,
+        shdLevel: Int = 0
+    ): RuntimeShader {
+        val shader = RuntimeShader(HCBW_AGSL_SHADER)
+        shader.setFloatUniform("resolution", width.coerceAtLeast(1f), height.coerceAtLeast(1f))
+        shader.setFloatUniform("evMul", 2f.pow(evStep * 0.5f))
+        shader.setFloatUniform("contrast", contrast)
+        shader.setFloatUniform("conLevel", conLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL).toFloat())
+        shader.setFloatUniform("shdLevel", shdLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL).toFloat())
+        return shader
+    }
+
+    fun applyRelativeShadowAndContrast(lum: Float, conLevel: Int, shdLevel: Int): Float {
+        var v = lum.coerceIn(0f, 1f)
+        if (conLevel != 0) {
+            val conMul = 1f + conLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL) * CON_STEP_FACTOR
+            v = ((v - 0.5f) * conMul + 0.5f).coerceIn(0f, 1f)
+        }
+        if (shdLevel != 0) {
+            val shadowMask = 1f - smoothstep(0f, SHD_MASK_END, v)
+            v = (v + shdLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL) * SHD_STEP_FACTOR * shadowMask).coerceIn(0f, 1f)
+        }
+        return v
     }
 
     private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
@@ -322,8 +429,16 @@ object GrDPositiveTone {
         evStep: Float,
         flashStrength: Float,
         colorFlashGel: ColorFlashGel,
-        seed: Long
+        seed: Long,
+        satLevel: Int = 0,
+        conLevel: Int = 0,
+        shdLevel: Int = 0
     ): Bitmap {
+        val clampedSat = satLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL)
+        val clampedCon = conLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL)
+        val clampedShd = shdLevel.coerceIn(MIN_TUNE_LEVEL, MAX_TUNE_LEVEL)
+        val satMul = (1f + clampedSat * SAT_STEP_FACTOR).coerceIn(0.60f, 1.40f)
+        val conMul = 1f + clampedCon * CON_STEP_FACTOR
         val w = src.width
         val h = src.height
         val srcPx = IntArray(w * h)
@@ -607,6 +722,27 @@ object GrDPositiveTone {
                 r = r + (0.009f - r) * vig
                 g = g + (0.009f - g) * vig
                 b = b + (0.010f - b) * vig
+
+                // Relative live user tuning offsets (-5..+5; skipped when 0 for exact base identity)
+                if (clampedCon != 0) {
+                    r = ((r - 0.5f) * conMul + 0.5f).coerceIn(0f, 1f)
+                    g = ((g - 0.5f) * conMul + 0.5f).coerceIn(0f, 1f)
+                    b = ((b - 0.5f) * conMul + 0.5f).coerceIn(0f, 1f)
+                }
+                if (clampedShd != 0) {
+                    val shdLum = 0.299f * r + 0.587f * g + 0.114f * b
+                    val shadowMask = 1f - smoothstep(0f, SHD_MASK_END, shdLum)
+                    val shdOff = clampedShd * SHD_STEP_FACTOR * shadowMask
+                    r = (r + shdOff).coerceIn(0f, 1f)
+                    g = (g + shdOff).coerceIn(0f, 1f)
+                    b = (b + shdOff).coerceIn(0f, 1f)
+                }
+                if (clampedSat != 0) {
+                    val satLum = 0.299f * r + 0.587f * g + 0.114f * b
+                    r = (satLum + (r - satLum) * satMul).coerceIn(0f, 1f)
+                    g = (satLum + (g - satLum) * satMul).coerceIn(0f, 1f)
+                    b = (satLum + (b - satLum) * satMul).coerceIn(0f, 1f)
+                }
 
                 // Ultra-fine clean digital-film grain (0.010), faded in skies & highlights
                 val gLum = 0.299f * r + 0.587f * g + 0.114f * b

@@ -113,7 +113,10 @@ object StandardMp4Encoder {
         height: Int,
         profile: FilmStockProfile,
         evStep: Float,
-        frameIndex: Int
+        frameIndex: Int,
+        grSatLevel: Int = 0,
+        grConLevel: Int = 0,
+        grShdLevel: Int = 0
     ): Bitmap {
         val targetAspect = width.toFloat() / height.toFloat()
         val cropped = FilmPipelineEngine.cropToAspectAndScale(rawFrame, targetAspect, maxOf(width, height))
@@ -131,7 +134,10 @@ object StandardMp4Encoder {
             evStep = evStep,
             flashStrength = 0f,
             colorFlashGel = ColorFlashGel.NONE,
-            seed = seed
+            seed = seed,
+            grSatLevel = grSatLevel,
+            grConLevel = grConLevel,
+            grShdLevel = grShdLevel
         )
         if (graded !== sized && sized !== rawFrame) sized.recycle()
 

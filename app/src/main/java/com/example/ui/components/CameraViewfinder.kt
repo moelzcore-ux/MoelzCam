@@ -218,6 +218,9 @@ fun AnalogViewfinderBox(
     maxZoomCap: Float = 4.0f,
     zoomOverride: Float? = null,
     onBokehStateChanged: ((Boolean) -> Unit)? = null,
+    grSatLevel: Int = controls.grSatLevel,
+    grConLevel: Int = controls.grConLevel,
+    grShdLevel: Int = controls.grShdLevel,
     cornerRadiusDp: Float = 8f,
     focusAccentColor: Color = Color(0xFF4ADE80),
     onBridgeReady: (CameraCaptureBridge) -> Unit,
@@ -563,8 +566,14 @@ fun AnalogViewfinderBox(
         FilmRollCatalog.resolveProfile(spec, controls.filmRollId)
     }
     val effectivePreviewEv = if (hardwareEvApplied) 0f else evValue
-    val previewAndroidColorMatrix = remember(profile, effectivePreviewEv) {
-        FilmEffects.buildPreviewColorMatrix(profile, effectivePreviewEv)
+    val previewAndroidColorMatrix = remember(profile, effectivePreviewEv, grSatLevel, grConLevel, grShdLevel) {
+        FilmEffects.buildPreviewColorMatrix(
+            profile = profile,
+            evStep = effectivePreviewEv,
+            grSatLevel = grSatLevel,
+            grConLevel = grConLevel,
+            grShdLevel = grShdLevel
+        )
     }
     val previewMatrix = remember(previewAndroidColorMatrix) {
         ColorMatrix(previewAndroidColorMatrix.array)
@@ -669,7 +678,30 @@ fun AnalogViewfinderBox(
                                     width = viewWidthPx.coerceAtLeast(1f),
                                     height = viewHeightPx.coerceAtLeast(1f),
                                     evStep = effectivePreviewEv,
-                                    flashStrength = if (controls.flashEnabled) 0.55f else 0f
+                                    flashStrength = if (controls.flashEnabled) 0.55f else 0f,
+                                    satLevel = grSatLevel,
+                                    conLevel = grConLevel,
+                                    shdLevel = grShdLevel
+                                )
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createRuntimeShaderEffect(shader, "inputShader")
+                                )
+                            }.onFailure {
+                                pv.setRenderEffect(
+                                    AndroidRenderEffect.createColorFilterEffect(
+                                        ColorMatrixColorFilter(previewAndroidColorMatrix)
+                                    )
+                                )
+                            }
+                        } else if (profile.grHighContrastBw && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            runCatching {
+                                val shader = GrDPositiveTone.createHcbwRuntimeShader(
+                                    width = viewWidthPx.coerceAtLeast(1f),
+                                    height = viewHeightPx.coerceAtLeast(1f),
+                                    evStep = effectivePreviewEv,
+                                    contrast = profile.contrast,
+                                    conLevel = grConLevel,
+                                    shdLevel = grShdLevel
                                 )
                                 pv.setRenderEffect(
                                     AndroidRenderEffect.createRuntimeShaderEffect(shader, "inputShader")
@@ -830,6 +862,7 @@ fun AnalogViewfinderBox(
                 val hasAgslToneShader = (
                     profile.insAPolaroidScan ||
                         profile.grPositiveFilm ||
+                        profile.grHighContrastBw ||
                         profile.portra400PastelDaylight ||
                         profile.cinemaVision500T ||
                         profile.happinessVintagePrint ||

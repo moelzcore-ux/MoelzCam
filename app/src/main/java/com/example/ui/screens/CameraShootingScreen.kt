@@ -135,6 +135,9 @@ fun CameraShootingScreen(
     var grDBokehActive by remember(spec.id, controls.isSelfieFrontCamera) { mutableStateOf(false) }
     var grDLiveEv by remember(spec.id, controls.evStep) { mutableFloatStateOf(controls.evStep) }
     var grDLiveZoom by remember(spec.id, controls.zoomFactor) { mutableFloatStateOf(controls.zoomFactor) }
+    var grDLiveSat by remember(spec.id, controls.grSatLevel) { mutableIntStateOf(controls.grSatLevel) }
+    var grDLiveCon by remember(spec.id, controls.grConLevel) { mutableIntStateOf(controls.grConLevel) }
+    var grDLiveShd by remember(spec.id, controls.grShdLevel) { mutableIntStateOf(controls.grShdLevel) }
     var cam67MinZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(1.0f) }
     var cam67MaxZoom by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(5.0f) }
     var cam67MinEv by remember(spec.id, controls.isSelfieFrontCamera) { mutableFloatStateOf(-2.0f) }
@@ -354,6 +357,9 @@ fun CameraShootingScreen(
                         grDBokehActive = active
                         onHardwareBokehStateChanged(active)
                     },
+                    grSatLevel = grDLiveSat,
+                    grConLevel = grDLiveCon,
+                    grShdLevel = grDLiveShd,
                     onBridgeReady = { captureBridge = it },
                     sampleFallback = onGenerateSampleScene
                 )
@@ -367,6 +373,9 @@ fun CameraShootingScreen(
                 recordingSeconds = basicVideoRecordingSeconds,
                 evValue = grDLiveEv,
                 zoomValue = grDLiveZoom.coerceIn(grDMinZoom, grDMaxZoom),
+                satValue = grDLiveSat,
+                conValue = grDLiveCon,
+                shdValue = grDLiveShd,
                 minZoomRatio = grDMinZoom,
                 maxZoomRatio = grDMaxZoom,
                 isBokehActive = grDBokehActive && enableGrDBokeh,
@@ -395,6 +404,30 @@ fun CameraShootingScreen(
                     val clamped = nextZoom.coerceIn(grDMinZoom, grDMaxZoom)
                     grDLiveZoom = clamped
                     onUpdateControls { it.copy(zoomFactor = clamped) }
+                },
+                onSatPreviewChange = { nextSat ->
+                    grDLiveSat = nextSat.coerceIn(-5, 5)
+                },
+                onSatCommit = { nextSat ->
+                    val clamped = nextSat.coerceIn(-5, 5)
+                    grDLiveSat = clamped
+                    onUpdateControls { it.copy(grSatLevel = clamped) }
+                },
+                onConPreviewChange = { nextCon ->
+                    grDLiveCon = nextCon.coerceIn(-5, 5)
+                },
+                onConCommit = { nextCon ->
+                    val clamped = nextCon.coerceIn(-5, 5)
+                    grDLiveCon = clamped
+                    onUpdateControls { it.copy(grConLevel = clamped) }
+                },
+                onShdPreviewChange = { nextShd ->
+                    grDLiveShd = nextShd.coerceIn(-5, 5)
+                },
+                onShdCommit = { nextShd ->
+                    val clamped = nextShd.coerceIn(-5, 5)
+                    grDLiveShd = clamped
+                    onUpdateControls { it.copy(grShdLevel = clamped) }
                 },
                 onUpdateControls = onUpdateControls,
                 onShutterPhoto = triggerShutter,

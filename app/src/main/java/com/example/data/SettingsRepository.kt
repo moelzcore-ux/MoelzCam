@@ -94,7 +94,10 @@ class SettingsRepository(private val context: Context) {
         s.swirlyBokehEnabled,
         s.super8Fps,
         s.filmRollId,
-        s.isFrameEnabled
+        s.isFrameEnabled,
+        s.grSatLevel.coerceIn(-5, 5),
+        s.grConLevel.coerceIn(-5, 5),
+        s.grShdLevel.coerceIn(-5, 5)
     ).joinToString("|")
 
     private fun decode(cameraId: String, raw: String?): CameraControlState {
@@ -131,7 +134,10 @@ class SettingsRepository(private val context: Context) {
                 swirlyBokehEnabled = p.getOrNull(18)?.toBooleanStrictOrNull() ?: false,
                 super8Fps = p.getOrNull(19)?.toIntOrNull()?.let { if (it == 24) 24 else 18 } ?: 18,
                 filmRollId = p.getOrNull(20)?.takeIf { it.isNotBlank() } ?: defaultRoll,
-                isFrameEnabled = p.getOrNull(21)?.toBooleanStrictOrNull() ?: true
+                isFrameEnabled = p.getOrNull(21)?.toBooleanStrictOrNull() ?: true,
+                grSatLevel = p.getOrNull(22)?.toIntOrNull()?.coerceIn(-5, 5) ?: 0,
+                grConLevel = p.getOrNull(23)?.toIntOrNull()?.coerceIn(-5, 5) ?: 0,
+                grShdLevel = p.getOrNull(24)?.toIntOrNull()?.coerceIn(-5, 5) ?: 0
             )
         }.getOrDefault(CameraControlState(cameraId = cameraId, filmRollId = defaultRoll))
     }

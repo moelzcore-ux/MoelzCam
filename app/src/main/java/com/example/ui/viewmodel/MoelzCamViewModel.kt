@@ -608,7 +608,10 @@ class MoelzCamViewModel(application: Application) : AndroidViewModel(application
                             height = outH,
                             profile = profile,
                             evStep = controls.evStep,
-                            frameIndex = idx
+                            frameIndex = idx,
+                            grSatLevel = controls.grSatLevel,
+                            grConLevel = controls.grConLevel,
+                            grShdLevel = controls.grShdLevel
                         )
                         raw.recycle()
                         gradedFrames.add(graded)

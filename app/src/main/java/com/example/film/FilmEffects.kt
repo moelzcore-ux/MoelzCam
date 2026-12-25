@@ -34,19 +34,43 @@ object FilmEffects {
     /**
      * Fast ColorMatrix for real-time 60fps viewfinder preview matching the camera's film stock.
      */
-    fun buildPreviewColorMatrix(profile: FilmStockProfile, evStep: Float): ColorMatrix {
+    fun buildPreviewColorMatrix(
+        profile: FilmStockProfile,
+        evStep: Float,
+        grSatLevel: Int = 0,
+        grConLevel: Int = 0,
+        grShdLevel: Int = 0
+    ): ColorMatrix {
         val cm = ColorMatrix()
         if (profile.isMonochrome) {
             val sat = ColorMatrix()
             sat.setSaturation(0f)
             cm.postConcat(sat)
-        } else if (profile.saturation != 1f) {
-            val sat = ColorMatrix()
-            sat.setSaturation(profile.saturation)
-            cm.postConcat(sat)
+        } else {
+            val effectiveSat = if (profile.grPositiveFilm && grSatLevel != 0) {
+                (profile.saturation * (1f + grSatLevel.coerceIn(-5, 5) * GrDPositiveTone.SAT_STEP_FACTOR))
+                    .coerceIn(0.60f, 1.40f)
+            } else {
+                profile.saturation
+            }
+            if (effectiveSat != 1f) {
+                val sat = ColorMatrix()
+                sat.setSaturation(effectiveSat)
+                cm.postConcat(sat)
+            }
         }
 
-        val c = profile.contrast
+        val isGrD = profile.grPositiveFilm || profile.grHighContrastBw
+        val c = if (isGrD && grConLevel != 0) {
+            profile.contrast * (1f + grConLevel.coerceIn(-5, 5) * GrDPositiveTone.CON_STEP_FACTOR)
+        } else {
+            profile.contrast
+        }
+        val shdBias = if (isGrD && grShdLevel != 0) {
+            grShdLevel.coerceIn(-5, 5) * GrDPositiveTone.SHD_STEP_FACTOR * 0.55f
+        } else {
+            0f
+        }
         val evScale = 2f.pow(evStep * 0.45f)
         val scale = c * evScale
         val translate = if (
@@ -57,9 +81,9 @@ object FilmEffects {
             profile.fr2DisposableIso800 ||
             profile.wide17OpticalPipeline
         ) {
-            (profile.shadowLift + (1f - c) * 0.08f) * 255f
+            (profile.shadowLift + (1f - c) * 0.08f + shdBias) * 255f
         } else {
-            (-0.5f * c + 0.5f + profile.shadowLift * 0.6f) * 255f
+            (-0.5f * c + 0.5f + profile.shadowLift * 0.6f + shdBias) * 255f
         }
 
         val rGain = scale * (1f + profile.warmth * 0.18f) * profile.redBoost
@@ -87,7 +111,10 @@ object FilmEffects {
         evStep: Float,
         flashStrength: Float,
         colorFlashGel: ColorFlashGel,
-        seed: Long
+        seed: Long,
+        grSatLevel: Int = 0,
+        grConLevel: Int = 0,
+        grShdLevel: Int = 0
     ): Bitmap {
         if (profile.insAPolaroidScan) {
             return InsAPolaroidTone.applyFinalToneAndGrain(
@@ -104,7 +131,10 @@ object FilmEffects {
                 evStep = evStep,
                 flashStrength = flashStrength,
                 colorFlashGel = colorFlashGel,
-                seed = seed
+                seed = seed,
+                satLevel = grSatLevel,
+                conLevel = grConLevel,
+                shdLevel = grShdLevel
             )
         }
         if (profile.portra400PastelDaylight) {
@@ -278,11 +308,18 @@ object FilmEffects {
                 var b = lutB[px and 0xFF]
 
                 if (profile.isMonochrome) {
-                    val lum = if (profile.orthoSkinBw) {
+                    val rawLum = if (profile.orthoSkinBw) {
                         // Orthochromatic / wet plate collodion: higher blue sensitivity, smooth skin
                         (0.24f * r + 0.42f * g + 0.34f * b).toInt().coerceIn(0, 255)
                     } else {
                         (0.299f * r + 0.587f * g + 0.114f * b).toInt().coerceIn(0, 255)
+                    }
+                    val lum = if (profile.grHighContrastBw && (grConLevel != 0 || grShdLevel != 0)) {
+                        (GrDPositiveTone.applyRelativeShadowAndContrast(rawLum / 255f, grConLevel, grShdLevel) * 255f)
+                            .toInt()
+                            .coerceIn(0, 255)
+                    } else {
+                        rawLum
                     }
                     r = lum; g = lum; b = lum
                 } else {

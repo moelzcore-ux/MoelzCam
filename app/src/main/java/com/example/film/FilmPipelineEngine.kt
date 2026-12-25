@@ -91,7 +91,10 @@ object FilmPipelineEngine {
             evStep = controls.evStep,
             flashStrength = flashStrength,
             colorFlashGel = gel,
-            seed = seed
+            seed = seed,
+            grSatLevel = controls.grSatLevel,
+            grConLevel = controls.grConLevel,
+            grShdLevel = controls.grShdLevel
         )
 
         // 5. Dust, Scratches, Light Leaks, Vignette, Anamorphic Flare
